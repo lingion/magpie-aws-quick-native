@@ -1,6 +1,6 @@
 {
   "name": "magpie-aws-quick-native",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Independent magpie plugin: native device-tool bridge for Amazon Quick browser-login sessions, layered on the upstream magpie-aws-quick provider",
   "type": "module",
   "main": "./index.mjs",
@@ -31,6 +31,10 @@
     "native-tools"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lingion/magpie-aws-quick-native.git"
+  },
   "engines": {
     "node": ">=22"
   },
