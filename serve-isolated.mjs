@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+// Isolated test proxy for the patched client-tool prompt.
+//
+// It loads the native bridge from this project and the provider modules from the upstream magpie-aws-quick dependency
+// and talks to Amazon Quick over a browser-OAuth session copied into a private
+// directory, so neither the installed plugin nor the production session file is
+// touched. Nothing here prints or logs credential values.
+//
+//   QUICK_SESSION_DIR=/path/to/copied-session-dir  PORT=8742 node serve-isolated.mjs
+import { createServer } from 'node:http'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import nodePath from 'node:path'
+import { handleChatCompletions, handleModels } from 'magpie-aws-quick/lib/handler.mjs'
+import { createSessionStore as createThreadStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createNativeBridge } from './lib/native.mjs'
+import { handleMessages } from './lib/anthropic.mjs'
+import { handleResponses } from './lib/responses.mjs'
+import {
+  createSessionStore as createOAuthStore,
+  createDirectBackend,
+  oauthDeviceId,
+} from 'magpie-aws-quick/lib/oauth.mjs'
+
+const port = Number(process.env.PORT || 8742)
+const host = process.env.HOST || '127.0.0.1'
+const sessionDir = process.env.QUICK_SESSION_DIR
+if (!sessionDir) {
+  console.error('QUICK_SESSION_DIR is required')
+  process.exit(1)
+}
+
+const oauthStore = createOAuthStore({ dir: sessionDir })
+const keys = oauthStore.list()
+if (!keys.length) {
+  console.error('no OAuth session found in the isolated directory')
+  process.exit(1)
+}
+const accountKey = process.env.QUICK_ACCOUNT_KEY || keys[0]
+
+const backend = createDirectBackend({
+  load: () => oauthStore.get(accountKey),
+  persist: (s) => oauthStore.set(accountKey, s),
+  deviceId: oauthDeviceId(oauthStore, accountKey),
+  log: (l) => console.error('[oauth]', l),
+})
+
+const sessions = createThreadStore({ ttlMs: SESSION_DEFAULTS.ttlMs, max: SESSION_DEFAULTS.max })
+const options = { identity: 'aws-quick-isolated-test' }
+// Native device-tool bridge (opt out with NATIVE=0). It falls back to the
+// plugin's own text-convention handler when the request has no client tools.
+const native = process.env.NATIVE === '0' ? null : createNativeBridge({
+  backend,
+  sessions,
+  identity: 'aws-quick-isolated-test',
+  getUser: async () => {
+    const s = oauthStore.get(accountKey) || {}
+    return { name: s.display_name || '', email: s.email || '', role: s.user_info?.role || '' }
+  },
+  log: (l) => console.error('[native]', l),
+})
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => { await native?.close().catch(() => {}); process.exit(0) })
+}
+
+createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://local')
+    const path = url.pathname.replace(/\/+$/, '')
+    if (req.method === 'GET' && (path === '/health' || path === '')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ ok: true }))
+    }
+    const ac = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) ac.abort() })
+    let out
+    if (req.method === 'GET' && /\/models$/.test(path)) out = handleModels()
+    else if (req.method === 'POST' && /\/(chat\/completions|messages|responses)$/.test(path)) {
+      let raw = ''
+      for await (const c of req) raw += c
+      let body
+      try { body = JSON.parse(raw || '{}') } catch {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ error: { message: 'request body must be JSON', type: 'invalid_request_error' } }))
+      }
+      // Request-shape diagnostics (opt in with DUMP_DIR): bodies hold prompts and
+      // tool schemas only, never credentials.
+      if (process.env.DUMP_DIR) {
+        try {
+          fs.mkdirSync(process.env.DUMP_DIR, { recursive: true })
+          fs.writeFileSync(nodePath.join(process.env.DUMP_DIR, `req-${Date.now()}-${crypto.randomUUID().slice(0, 6)}.json`), JSON.stringify(body, null, 1))
+        } catch {}
+      }
+      const chat = async (b, o = {}) => {
+        const args = {
+          body: b,
+          outpostMgr: { ensure: () => backend.ensure() },
+          options,
+          effortHeader: req.headers['x-magpie-effort'],
+          signal: o.signal ?? ac.signal,
+          sessions,
+        }
+        let res = null
+        try {
+          res = native ? await native.handle(b, { effortHeader: args.effortHeader, signal: args.signal }) : null
+        } catch (e) {
+          console.error('[native] handle failed:', String(e?.message ?? e).slice(0, 200))
+          res = null
+        }
+        return res ?? handleChatCompletions(args)
+      }
+      // Anthropic Messages endpoint (Claude Code) and Responses endpoint (Codex),
+      // translated to Chat Completions the way the Magpie gateway does.
+      if (/\/messages$/.test(path)) out = await handleMessages(body, chat, { signal: ac.signal })
+      else if (/\/responses$/.test(path)) out = await handleResponses(body, chat, { signal: ac.signal })
+      else out = await chat(body)
+    } else {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: { message: `not found: ${req.method} ${path}`, type: 'invalid_request_error' } }))
+    }
+    res.writeHead(out.status, Object.fromEntries(out.headers))
+    if (!out.body) return res.end()
+    for await (const chunk of out.body) res.write(chunk)
+    res.end()
+  } catch (e) {
+    if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: String(e?.message ?? e), type: 'api_error' } }))
+  }
+}).listen(port, host, () => {
+  console.error(`isolated aws-quick proxy on http://${host}:${port}/v1 (browser OAuth, direct)`)
+})
