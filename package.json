@@ -1,0 +1,46 @@
+{
+  "name": "magpie-aws-quick-native",
+  "version": "0.1.0",
+  "description": "Independent magpie plugin: native device-tool bridge for Amazon Quick browser-login sessions, layered on the upstream magpie-aws-quick provider",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./lib/*": "./lib/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "lib",
+    "serve-isolated.mjs",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "magpie-aws-quick": "0.1.20"
+  },
+  "keywords": [
+    "magpie",
+    "opencode-plugin",
+    "amazon-quick",
+    "aws-quick",
+    "native-tools"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "magpie": {
+    "name": "Amazon Quick Native",
+    "maxConcurrency": 2,
+    "icon": "https://aws.amazon.com/favicon.ico",
+    "summary": {
+      "en": "Amazon Quick with native client-tool calls (browser login), on top of magpie-aws-quick.",
+      "zh": "在 magpie-aws-quick 之上让 Amazon Quick 原生调用客户端工具（浏览器登录态）。"
+    }
+  }
+}
