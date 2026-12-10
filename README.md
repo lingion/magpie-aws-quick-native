@@ -23,6 +23,25 @@ skill in a short priming turn before the user's words are sent; the working
 directory is repeated in every turn's text; the tool-name mapping is kept
 inside the frame budget.
 
+The priming turn is a real model turn: it costs quota on every new thread
+regardless of the language you write in (its short instruction is in Chinese;
+the reply is discarded). Set env `NATIVE_PRIME=0` to skip it — the request
+then carries the first-step note in its own text instead, which also works
+but leaves the load decision to the request turn.
+
+## Vendor-facing identity
+
+- Nothing sent to Amazon names the gateway. The device is registered under a
+  neutral name (`QuickWay Client 1` … `QuickWay Client 4`), and the routing
+  text refers to it by that name and id only.
+- The client identity (surfaceType / appVersion) is read from the installed
+  upstream plugin's source at load time, so this bridge always presents the
+  same desktop client as upstream on the same OAuth session and stays in step
+  when upstream bumps its version.
+- Device ids are deterministic per account and slot (at most four). putOutpost
+  upserts by id, so a gateway restart re-registers the same devices instead of
+  accumulating new registrations on the account.
+
 ## How it hooks in
 
 - Provider id stays `aws-quick`. Accounts signed in through upstream are used
@@ -37,8 +56,13 @@ inside the frame budget.
 
 ## Reliability
 
-Regression-tested (`npm test`, 36 checks):
+Regression-tested (`npm test`, 41 checks):
 
+- No vendor-bound request (device registration, socket URL, any frame) names
+  the gateway; surface and app version on the wire equal upstream's current
+  values, and the identity reader follows upstream bumps.
+- qbs calls go through the injected fetch (`fetchImpl`), like upstream's.
+- A restarted bridge reuses the same account device ids.
 - A thread abandoned because the tool set changed releases its device at once.
 - A new thread never fails for capacity while older threads only wait for
   tool results.
