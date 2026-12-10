@@ -45,6 +45,7 @@ function nativeBridgeFor(outpost, opts, identity) {
           return { name: s.display_name || '', email: s.email || '', role: s.user_info?.role || '' }
         } catch { return {} }
       },
+      fetchImpl: opts.fetchImpl,
       log: typeof opts.log === 'function' ? (l) => opts.log(l) : () => {},
     })
     nativeBridges.set(key, bridge)
