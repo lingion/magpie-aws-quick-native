@@ -16,9 +16,9 @@ test('the working directory is read from the Claude Code environment block', () 
 })
 
 test('the working directory is read from the Codex environment block', () => {
-  const lifted = '<environment_context>\n  <cwd>/Users/lingion_k/magpie-hammer/live</cwd>\n  <approval_policy>on-request</approval_policy>\n</environment_context>'
+  const lifted = '<environment_context>\n  <cwd>/Users/dev/project/live</cwd>\n  <approval_policy>on-request</approval_policy>\n</environment_context>'
 
-  assert.equal(workingDirOf(lifted), '/Users/lingion_k/magpie-hammer/live')
+  assert.equal(workingDirOf(lifted), '/Users/dev/project/live')
 })
 
 test('the working directory is read from the system message when it is not in the lifted block', () => {
