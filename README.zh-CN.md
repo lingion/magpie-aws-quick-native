@@ -1,0 +1,37 @@
+# magpie-aws-quick-native
+
+独立的 magpie 插件：让 Amazon Quick 在浏览器登录态下原生调用客户端工具。它以依赖方式建立在已发布的 magpie-aws-quick 包之上：登录、账号、用量、文字约定兜底全部沿用上游；本项目只维护原生桥，上游更新覆盖不到它。
+
+## 为什么
+
+Quick 的协议没有"调用方自己执行的工具"通道。上游插件把工具规格写进消息文本、再从回复里解析 JSON 约定。真实代理客户端（Codex、Claude Code）用起来有两个问题：Quick 把客户端指令文件判成提示词注入然后拒绝；大工具目录之下文字约定不稳。
+
+桥的做法：注册一个虚拟 QuickWay 设备，设备工具就是客户端的 OpenAI 工具，以该设备身份连 socket，让 Quick 原生调用。客户端指令文件和环境块抬进应用指令通道；每个新线程先用一个短预加载回合加载设备技能，再发用户原话；工作目录写进每个回合文本；工具名映射压进帧预算。
+
+## 接入方式
+
+- 提供方 id 仍是 aws-quick，上游登录的账号直接用，不需要第二次登录。
+- 插件运行上游自己的 loader，包住它返回的 fetch。带客户端工具的浏览器登录态请求走桥；其余（带图片、无工具、非直连会话、桥建立失败）原样交给上游。
+- 两个插件声明同一个提供方 id 时宿主只跑一个：后加载的赢，或者用户在 plugins.json 的 prefer 里指定。移除本插件即把服务交还原版上游，不留痕迹。
+
+## 可靠性
+
+回归测试 npm test 共 36 项：放弃线程立刻释放设备；容量满时优先驱逐只等工具结果的旧线程；回合结束后的记账抛错不影响已完成的回合也不泄漏设备；设备注册遇传输层错误重试；同桥设备注册加预加载串行，并发客户端互不污染技能。
+
+已用真实 Codex 与真实 Claude Code 端到端验证（通过客户端工具真实读写文件），含两客户端并发。
+
+## 安装（magpie）
+
+把包加进 magpie 插件目录（路径或 tarball），重启网关。选项 nativeTools: false 或环境变量 AWS_QUICK_NATIVE=0 关闭桥、全部走上游。
+
+## 隔离测试
+
+serve-isolated.mjs 在 8742 端口起独立代理，用私有会话副本（QUICK_SESSION_DIR），提供 Chat Completions、Anthropic Messages（Claude Code）、Responses（Codex）三个端点，完全不碰已安装插件和生产会话文件。
+
+```
+QUICK_SESSION_DIR=/path/to/copied-session-dir PORT=8742 node serve-isolated.mjs
+```
+
+## 许可
+
+MIT，上游依赖同为 MIT。
