@@ -1,0 +1,120 @@
+// magpie-aws-quick-native — an independent magpie plugin.
+//
+// It does not fork or patch the upstream provider: it depends on the
+// published magpie-aws-quick package, runs that plugin's own loader (sign-in
+// methods, accounts, usage all stay upstream's), and wraps the fetch that
+// loader returns. Requests with client tools on a browser-login session go
+// through the native device-tool bridge (lib/native.mjs) so Amazon Quick
+// calls the client's tools natively instead of the text convention; anything
+// the bridge declines goes to upstream's fetch unchanged.
+//
+// The provider id stays 'aws-quick': accounts signed in through upstream are
+// used as they are, no second sign-in. Two plugins naming one provider id —
+// the host runs one, the later loaded wins, or the user's pick (plugins.json
+// prefer). Installing this plugin alongside upstream therefore takes over
+// serving; removing it hands serving back to upstream untouched.
+//
+// Options (magpie plugin options aws-quick-native '{…}'):
+//   nativeTools   false disables the bridge; every request goes upstream
+//   (all upstream magpie-aws-quick options are passed through unchanged)
+// Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
+import { AwsQuickAuthPlugin } from 'magpie-aws-quick/index.mjs'
+import { createSessionStore as createOAuthStore } from 'magpie-aws-quick/lib/oauth.mjs'
+import { createSessionStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createNativeBridge } from './lib/native.mjs'
+
+// One bridge per account, kept at module level so its devices and threads
+// live across loader calls. Entries stay in memory on purpose: a device only
+// exists while this host runs, so a persisted entry could never be resumed.
+const nativeBridges = new Map()
+
+function nativeBridgeFor(outpost, opts, identity) {
+  if (outpost?.direct !== true || typeof outpost.session !== 'function') return null
+  if (opts.nativeTools === false || opts.nativeTools === 'false' || process.env.AWS_QUICK_NATIVE === '0') return null
+  const key = String(opts.identityKey || identity)
+  let bridge = nativeBridges.get(key)
+  if (!bridge) {
+    bridge = createNativeBridge({
+      backend: outpost,
+      sessions: createSessionStore({ ttlMs: SESSION_DEFAULTS.ttlMs, max: SESSION_DEFAULTS.max }),
+      identity,
+      getUser: async () => {
+        try {
+          const store = createOAuthStore({ dir: opts.sessionDir })
+          const s = store.get(key) || {}
+          return { name: s.display_name || '', email: s.email || '', role: s.user_info?.role || '' }
+        } catch { return {} }
+      },
+      log: typeof opts.log === 'function' ? (l) => opts.log(l) : () => {},
+    })
+    nativeBridges.set(key, bridge)
+  }
+  return bridge
+}
+
+async function readBody(input, init) {
+  let raw = init?.body
+  if (raw == null && input instanceof Request) raw = await input.text()
+  if (raw instanceof Uint8Array || raw instanceof ArrayBuffer) raw = new TextDecoder().decode(raw)
+  if (typeof raw !== 'string') raw = raw == null ? '' : String(raw)
+  return JSON.parse(raw || '{}')
+}
+
+function headerOf(input, init, name) {
+  try {
+    const own = init?.headers ? new Headers(init.headers).get(name) : null
+    return own ?? (input instanceof Request ? input.headers.get(name) : null) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Wrap upstream's fetch: clone the request so the body can be read here and
+// still be read by upstream when the bridge declines it.
+function wrapFetch(upstreamFetch, bridge, opts) {
+  return async function nativeFetch(input, init) {
+    try {
+      const url = input instanceof Request ? new URL(input.url) : new URL(String(input))
+      if (/\/chat\/completions\/?$/.test(url.pathname) && (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'POST') {
+        const clone = input instanceof Request ? input.clone() : null
+        const body = await readBody(clone ?? input, clone ? undefined : init)
+        const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal })
+        if (res) return res
+      }
+    } catch (e) {
+      try { opts.log?.(`[native] wrapper fell through: ${String(e?.message ?? e).slice(0, 160)}`) } catch {}
+    }
+    return upstreamFetch(input, init)
+  }
+}
+
+export const AwsQuickNativePlugin = async (input, options) => {
+  const opts = options && typeof options === 'object' ? options : {}
+  const hooks = await AwsQuickAuthPlugin(input, opts)
+  const auth = hooks?.auth
+  if (!auth?.loader) return hooks
+  const upstreamLoader = auth.loader
+  auth.loader = async (getAuth, ...rest) => {
+    const made = await upstreamLoader(getAuth, ...rest)
+    if (typeof made?.fetch !== 'function') return made
+    const key = String(opts.identityKey || (await getAuth().catch(() => null))?.key || 'aws-quick')
+    // The bridge needs the direct (browser-login) backend. Upstream's loader
+    // closes over it; recreate the same one from the stored session, keyed
+    // the same way, so no upstream internals are touched.
+    const { createDirectBackend, oauthDeviceId } = await import('magpie-aws-quick/lib/oauth.mjs')
+    const store = createOAuthStore({ dir: opts.sessionDir })
+    const sess = store.get(key)
+    if (!sess) return made
+    const backend = createDirectBackend({
+      load: () => store.get(key),
+      persist: (s) => store.set(key, s),
+      deviceId: opts.stableDeviceId !== false ? oauthDeviceId(store, key) : undefined,
+      fetchImpl: opts.fetchImpl,
+      log: opts.log,
+    })
+    const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
+    if (!bridge) return made
+    return { ...made, fetch: wrapFetch(made.fetch, bridge, opts) }
+  }
+  return hooks
+}
