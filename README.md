@@ -60,7 +60,11 @@ but leaves the load decision to the request turn.
 
 ## Reliability
 
-Regression-tested (`npm test`, 45 checks; also green under `bun test`):
+Regression-tested (`npm test`, 46 checks; also green under `bun test`):
+
+- The package loaded the way the host loads it (plugin export, auth.loader,
+  the returned fetch) registers a device and answers with a native response
+  id — a text-convention fallback cannot pass this test.
 
 - No vendor-bound request (device registration, socket URL, any frame) names
   the gateway; surface and app version on the wire equal the pinned
