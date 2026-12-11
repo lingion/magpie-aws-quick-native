@@ -51,7 +51,10 @@ function nativeBridgeFor(outpost, opts, identity) {
       deviceId: () => oauthDeviceId(createOAuthStore({ dir: opts.sessionDir }), key)(),
       surfaceType: opts.surfaceType,
       appVersion: opts.appVersion,
-      log: typeof opts.log === 'function' ? (l) => opts.log(l) : () => {},
+      // Hosts pass options as plain JSON, so opts.log is usually absent.
+      // Default to stderr: the magpie host pipes plugin stderr into its log,
+      // which is where priming outcomes and setup failures must be visible.
+      log: typeof opts.log === 'function' ? (l) => opts.log(l) : (l) => console.error(l),
     })
     nativeBridges.set(key, bridge)
   }
