@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="magpie-aws-quick-native mark: a chat bubble wired to a native tool node">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff9900"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="108" height="108" rx="24" fill="#111827"/>
+  <path d="M30 34h48a10 10 0 0 1 10 10v20a10 10 0 0 1-10 10H52l-14 12v-12h-8a10 10 0 0 1-10-10V44a10 10 0 0 1 10-10z" fill="none" stroke="url(#g)" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="86" cy="86" r="13" fill="none" stroke="url(#g)" stroke-width="6"/>
+  <path d="M74 74l-10-10" stroke="url(#g)" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="86" cy="86" r="4" fill="#ff9900"/>
+  <path d="M40 50h28M40 60h18" stroke="#e5e7eb" stroke-width="5" stroke-linecap="round"/>
+</svg>
