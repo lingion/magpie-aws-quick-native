@@ -19,9 +19,13 @@ import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
 
-const tick = () => new Promise((r) => setImmediate(r))
-async function until(fn, what) {
-  for (let i = 0; i < 20000; i++) {
+// Wall-clock wait, not a tick count: the retry path sleeps real
+// milliseconds, and on a fast machine (or under Bun) 20k setImmediate ticks
+// can run out before a 400 ms sleep finishes.
+const tick = () => new Promise((r) => setTimeout(r, 1))
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
     const v = fn()
     if (v) return v
     await tick()
@@ -113,7 +117,7 @@ function harness({ fetchFail, sessions = createSessionStore(), log } = {}) {
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 const request = (text, tools) => ({ model: 'smart', stream: false, tools, messages: [{ role: 'system', content: 'You are a test client.' }, { role: 'user', content: text }] })
 
-test('a finished turn reaches the client and releases its device even when the session store throws', async () => {
+test('a finished turn reaches the client and releases its device even when the session store throws', { timeout: 30_000 }, async () => {
   const inner = createSessionStore()
   const hostile = { ...inner, set() { throw new Error('store exploded') }, findEntry: inner.findEntry.bind(inner), take: inner.take.bind(inner) }
   const h = harness({ sessions: hostile })
@@ -133,7 +137,7 @@ test('a finished turn reaches the client and releases its device even when the s
   }
 })
 
-test('a finished turn survives a log function that throws', async () => {
+test('a finished turn survives a log function that throws', { timeout: 30_000 }, async () => {
   const h = harness({ log: () => { throw new Error('log sink exploded') } })
   try {
     const pending = h.bridge.handle(request('read the file', [tool('Read')]))
@@ -151,7 +155,7 @@ test('a finished turn survives a log function that throws', async () => {
   }
 })
 
-test('device registration retries after a connection reset instead of falling back', async () => {
+test('device registration retries after a connection reset instead of falling back', { timeout: 30_000 }, async () => {
   const reset = () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ECONNRESET' }; return e }
   const h = harness({ fetchFail: (type, attempt) => { if (type === 'putOutpost' && attempt === 1) throw reset() } })
   try {
@@ -169,7 +173,7 @@ test('device registration retries after a connection reset instead of falling ba
   }
 })
 
-test('a second device is not registered while another thread is still priming', async () => {
+test('a second device is not registered while another thread is still priming', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const first = h.bridge.handle(request('first request', [tool('Read')]))

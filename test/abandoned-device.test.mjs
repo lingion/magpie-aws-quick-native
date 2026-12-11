@@ -13,9 +13,13 @@ import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
 
-const tick = () => new Promise((r) => setImmediate(r))
-async function until(fn, what) {
-  for (let i = 0; i < 20000; i++) {
+// Wall-clock wait, not a tick count: the retry path sleeps real
+// milliseconds, and on a fast machine (or under Bun) 20k setImmediate ticks
+// can run out before a 400 ms sleep finishes.
+const tick = () => new Promise((r) => setTimeout(r, 1))
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
     const v = fn()
     if (v) return v
     await tick()
@@ -99,7 +103,7 @@ function harness() {
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 const request = (text, tools) => ({ model: 'smart', stream: false, tools, messages: [{ role: 'system', content: 'You are a test client.' }, { role: 'user', content: text }] })
 
-test('a thread abandoned because the tool set changed releases its device at once', async () => {
+test('a thread abandoned because the tool set changed releases its device at once', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     // First request: the thread answers with a tool call that stays outstanding.
@@ -135,7 +139,7 @@ test('a thread abandoned because the tool set changed releases its device at onc
   }
 })
 
-test('a new thread never fails for capacity while an older thread is only waiting for a tool result', async () => {
+test('a new thread never fails for capacity while an older thread is only waiting for a tool result', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     // Four conversations each stop at an outstanding tool call and are never
