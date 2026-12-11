@@ -1,6 +1,6 @@
 {
   "name": "magpie-aws-quick-native",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Independent magpie plugin: native device-tool bridge for Amazon Quick browser-login sessions, layered on the upstream magpie-aws-quick provider",
   "type": "module",
   "main": "./index.mjs",
