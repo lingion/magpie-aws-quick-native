@@ -19,7 +19,7 @@
 //   (all upstream magpie-aws-quick options are passed through unchanged)
 // Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
 import { AwsQuickAuthPlugin } from 'magpie-aws-quick/index.mjs'
-import { createSessionStore as createOAuthStore } from 'magpie-aws-quick/lib/oauth.mjs'
+import { createSessionStore as createOAuthStore, oauthDeviceId } from 'magpie-aws-quick/lib/oauth.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 
@@ -46,6 +46,11 @@ function nativeBridgeFor(outpost, opts, identity) {
         } catch { return {} }
       },
       fetchImpl: opts.fetchImpl,
+      // Per-host random id from this session store: two hosts on one account
+      // must never compute the same device ids.
+      deviceId: () => oauthDeviceId(createOAuthStore({ dir: opts.sessionDir }), key)(),
+      surfaceType: opts.surfaceType,
+      appVersion: opts.appVersion,
       log: typeof opts.log === 'function' ? (l) => opts.log(l) : () => {},
     })
     nativeBridges.set(key, bridge)

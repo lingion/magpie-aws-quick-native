@@ -17,9 +17,13 @@ import { fileURLToPath } from 'node:url'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
 
-const tick = () => new Promise((r) => setImmediate(r))
-async function until(fn, what) {
-  for (let i = 0; i < 20000; i++) {
+// Wall-clock wait, not a tick count: the retry path sleeps real
+// milliseconds, and on a fast machine (or under Bun) 20k setImmediate ticks
+// can run out before a 400 ms sleep finishes.
+const tick = () => new Promise((r) => setTimeout(r, 1))
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
     const v = fn()
     if (v) return v
     await tick()
@@ -83,7 +87,7 @@ function harness({ bridgeOpts = {}, identity = 'test' } = {}) {
   }
   globalThis.WebSocket = FakeSocket
   const bridge = createNativeBridge({
-    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '', device_id: 'vendor-identity-host' }) },
     sessions: createSessionStore(),
     identity,
     ...bridgeOpts,
@@ -128,7 +132,7 @@ function upstreamIdentity() {
   }
 }
 
-test('no vendor-bound request names the gateway', async () => {
+test('no vendor-bound request names the gateway', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const pending = h.bridge.handle(request('read the file', [tool('Read')]))
@@ -167,7 +171,7 @@ test('surface and appVersion on the wire are the upstream plugin\'s current valu
   }
 })
 
-test('the identity reader follows upstream when upstream bumps its constants', async () => {
+test('the identity reader follows upstream when upstream bumps its constants', { timeout: 30_000 }, async () => {
   const { clientIdentityFrom } = await import('../lib/native.mjs')
   assert.equal(typeof clientIdentityFrom, 'function', 'the bridge exports its identity reader')
   const bumped = "const SURFACE = 'QUICK_WORK_DESKTOP_WINDOWS'\nconst APP_VERSION = '1.2.9999'\n"
@@ -175,7 +179,7 @@ test('the identity reader follows upstream when upstream bumps its constants', a
   assert.equal(clientIdentityFrom('no constants here'), null, 'a layout without the constants is reported, not guessed')
 })
 
-test('qbs calls go through the injected fetchImpl, not the global fetch', async () => {
+test('qbs calls go through the injected fetchImpl, not the global fetch', { timeout: 30_000 }, async () => {
   const seen = []
   const injected = async (url, init) => { seen.push(String(url)); return { status: 200 } }
   const h = harness({ bridgeOpts: { fetchImpl: injected } })
@@ -192,7 +196,7 @@ test('qbs calls go through the injected fetchImpl, not the global fetch', async 
   }
 })
 
-test('a restarted bridge reuses the same account device ids instead of leaving new registrations', async () => {
+test('a restarted bridge reuses the same account device ids instead of leaving new registrations', { timeout: 30_000 }, async () => {
   const h1 = harness({ identity: 'same-account' })
   const mark1 = http.length
   let first
