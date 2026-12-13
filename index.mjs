@@ -22,6 +22,7 @@ import { AwsQuickAuthPlugin } from 'magpie-aws-quick/index.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId } from 'magpie-aws-quick/lib/oauth.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
+import { importAccountTexts } from './lib/import.mjs'
 
 // One bridge per account, kept at module level so its devices and threads
 // live across loader calls. Entries stay in memory on purpose: a device only
@@ -124,6 +125,22 @@ export const AwsQuickNativePlugin = async (input, options) => {
     const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
     if (!bridge) return made
     return { ...made, fetch: wrapFetch(made.fetch, bridge, opts) }
+  }
+  // Bulk sign-in from credential JSON files (magpie's "Import accounts from
+  // a file…"): each file is checked with a real OIDC refresh and saved under
+  // upstream's own account key, so imported accounts serve exactly like
+  // browser-signed-in ones. The host saves plugin-auth.json from the results.
+  auth.import = (texts, { signal } = {}) => importAccountTexts(texts, {
+    dir: opts.sessionDir,
+    fetchImpl: opts.fetchImpl,
+    signal,
+    log: typeof opts.log === 'function' ? (l) => opts.log(l) : (l) => console.error(l),
+  })
+  auth.importFrom = 'Amazon Quick 凭证 JSON（可多选；camelCase 导出或 oauth-sessions.json）'
+  auth.importFroms = {
+    zh: 'Amazon Quick 凭证 JSON（可多选；camelCase 导出或 oauth-sessions.json）',
+    'zh-TW': 'Amazon Quick 憑證 JSON（可多選；camelCase 匯出或 oauth-sessions.json）',
+    en: 'Amazon Quick credential JSON files (multi-select; camelCase export or oauth-sessions.json)',
   }
   return hooks
 }
