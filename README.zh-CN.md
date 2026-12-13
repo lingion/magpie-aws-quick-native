@@ -112,13 +112,14 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 magpie-aws-quick-native/
 ├── index.mjs           # 插件入口：运行上游 loader，包住其 fetch
 ├── lib/
+│   ├── import.mjs      # 凭证 JSON 批量导入账号（auth.import）
 │   ├── native.mjs      # 设备工具桥本体（槽位、预加载、socket、回合）
 │   ├── anthropic.mjs   # Anthropic Messages 与 Chat Completions 互译
 │   └── responses.mjs   # OpenAI Responses 与 Chat Completions 互译
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 46 项 node --test 回归用例
+├── test/               # 53 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -140,6 +141,16 @@ magpie login aws-quick                      # 已用上游登录过就跳过
 
 在 magpie 应用里也可以到**插件**页搜索 "Amazon Quick Native"。与上游并装时，
 想显式指定、不靠加载顺序，就把 `aws-quick` 的 `prefer` 指到本插件的 spec。
+
+## 批量导入账号
+
+插件实现了 magpie 的「从文件导入账号…」（auth.import 钩子）：在服务商账号页一次选中一个或多个凭证 JSON，全部账号一趟注册完成，不用逐个手动登录。每个文件接受三种形态：
+
+- camelCase 导出 JSON（email、accessToken、refreshToken、clientId、clientSecret、issuerUrl、wsHost、accountId、region 等）；
+- 单条会话记录（tokens/client 形态）；
+- 整份 oauth-sessions.json（{accounts:{…}}），其中每条记录都导入。
+
+每条凭证按登录同一标准真实校验：走一次真实 OIDC 刷新（同时轮换 refresh token 并补全账号资料），再按上游账号键落盘并配稳定 device_id。重导入已知账号就地更新，保留原 device_id 并优先用已存的（更新的）refresh token。坏文件单条失败、各带错误行，不影响其他账号；单次上限 100 个（宿主上限）。导入即生效，宿主自己保存账号，无需重启网关。
 
 ## 接入 Codex & Claude Code
 
@@ -187,7 +198,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （46 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （53 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 

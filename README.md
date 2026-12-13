@@ -126,13 +126,14 @@ Amazon Quick chat service (direct OAuth session)
 magpie-aws-quick-native/
 ├── index.mjs           # plugin entry: runs upstream's loader, wraps its fetch
 ├── lib/
+│   ├── import.mjs      # bulk credential-JSON account import (auth.import)
 │   ├── native.mjs      # the device-tool bridge (slots, priming, socket, turns)
 │   ├── anthropic.mjs   # Anthropic Messages ⇄ Chat Completions translation
 │   └── responses.mjs   # OpenAI Responses ⇄ Chat Completions translation
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 46 node --test regression cases
+├── test/               # 53 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -155,6 +156,26 @@ magpie login aws-quick                      # skip if already signed in through 
 In the magpie app you can also search "Amazon Quick Native" under **Plugins**.
 With upstream installed side by side, set `prefer` for `aws-quick` to this
 plugin's spec if you want an explicit pick instead of load order.
+
+## Bulk account import
+
+The plugin implements magpie's "Import accounts from a file…" (`auth.import`):
+pick one or more credential JSON files on the provider's account page and every
+account is registered in one pass — no per-account sign-in clicks. Accepted
+shapes per file:
+
+- the camelCase exporter JSON (`email`, `accessToken`, `refreshToken`,
+  `clientId`, `clientSecret`, `issuerUrl`, `wsHost`, `accountId`, `region`, …);
+- one stored session record (`tokens`/`client` shape);
+- a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside.
+
+Each credential is checked with the vendor exactly as a sign-in is (a real OIDC
+refresh, which also rotates the refresh token and fills the account profile),
+then saved under upstream's own account key with a stable device id. Re-import
+of a known account updates it in place, keeping its device id and preferring
+the stored (newer) refresh token. A bad file fails alone with its own error
+row; up to 100 accounts per import (the host's cap). Imported accounts serve
+immediately — the host saves them itself, no gateway restart.
 
 ## Connecting Codex & Claude Code
 
@@ -204,7 +225,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (46 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (53 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
