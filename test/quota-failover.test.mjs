@@ -179,6 +179,58 @@ test('a usage_limit error frame is a 429 from the bridge, not a fallback to anot
   }
 })
 
+test('after exhaustion the account fails fast with the reset time, without registering a device', { timeout: 30_000 }, async () => {
+  const h = harness({ quotaProbe: async () => ({ session: { exhausted: true, resumeInMinutes: 42 } }) })
+  try {
+    const first = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    h.sayQuota(ws, tid)
+    assert.equal((await first).status, 429)
+    const before = h.registrations()
+
+    const res = await h.bridge.handle(request('read another file'))
+    assert.ok(res)
+    assert.equal(res.status, 429)
+    assert.equal(h.registrations(), before, 'no device was registered on the exhausted account')
+    const data = await res.json()
+    // The gateway reads the rest period out of "resets in 42m".
+    assert.match(data.error.message, /resets in 42m/)
+    assert.equal(res.headers.get('retry-after'), String(42 * 60))
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('the account serves again once the usage probe shows capacity', { timeout: 30_000 }, async () => {
+  let t = Date.now()
+  let exhausted = true
+  const h = harness({
+    now: () => t,
+    quotaProbe: async () => ({ session: exhausted ? { exhausted: true, resumeInMinutes: 30 } : { exhausted: false } }),
+  })
+  try {
+    const first = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    h.sayQuota(ws, tid)
+    assert.equal((await first).status, 429)
+    assert.equal((await h.bridge.handle(request('again'))).status, 429)
+
+    exhausted = false
+    t += 4 * 60_000 // past the re-probe interval for a 30-minute window
+    const pending = h.bridge.handle(request('read it now'))
+    const next = await h.primed(1)
+    next.ws.emit({ type: 'text_delta', thread_id: next.tid, payload: { delta: 'done' } })
+    next.ws.emit({ type: 'message_complete', thread_id: next.tid, payload: {} })
+    const res = await pending
+    assert.equal(res.status, 200, 'the revived account served the request')
+    assert.equal((await res.json()).choices[0].message.content, 'done')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
 test('a reply that only starts like the quota sentence is delivered unchanged', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
