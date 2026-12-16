@@ -167,7 +167,10 @@ shapes per file:
 - the camelCase exporter JSON (`email`, `accessToken`, `refreshToken`,
   `clientId`, `clientSecret`, `issuerUrl`, `wsHost`, `accountId`, `region`, …);
 - one stored session record (`tokens`/`client` shape);
-- a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside.
+- a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside;
+- a JSON array of any of the above (e.g. a multi-account camelCase export,
+  `[{email, accessToken, …}, …]`) — every element is imported, and a bad
+  element fails on its own row.
 
 Each credential is checked with the vendor exactly as a sign-in is (a real OIDC
 refresh, which also rotates the refresh token and fills the account profile),

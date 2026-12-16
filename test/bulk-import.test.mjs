@@ -159,6 +159,41 @@ test('an oauth-sessions.json dump ({accounts:{…}}) imports every record it hol
   }
 })
 
+test('a file holding a JSON array of camelCase records imports every account in it', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    // the exporter's multi-account file: a top-level array, access tokens long expired
+    const old = { expiresAt: new Date(Date.now() - 86_400_000).toISOString(), expiresAtMs: Date.now() - 86_400_000, urlapi: 'https://example.dev/api' }
+    const list = ['a1@example.com', 'a2@example.com', 'a3@example.com'].map((e) => camelRecord(e, old))
+    const results = await hooks.auth.import([JSON.stringify(list, null, 2)], {})
+    assert.equal(results.length, 3)
+    assert.deepEqual(results.map((r) => r.type), ['success', 'success', 'success'])
+    assert.deepEqual(results.map((r) => r.accountId), ['a1@example.com', 'a2@example.com', 'a3@example.com'])
+    assert.equal(createOAuthStore({ dir }).list().length, 3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('one bad record inside an array fails alone; an empty array is reported', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const list = [camelRecord('ok1@example.com'), camelRecord('broken@example.com', { wsHost: '' }), 42, camelRecord('ok2@example.com')]
+    const results = await hooks.auth.import([JSON.stringify(list), '[]'], {})
+    assert.equal(results.length, 5)
+    assert.deepEqual(results.map((r) => r.type), ['success', 'failed', 'failed', 'success', 'failed'])
+    assert.equal(results[1].accountId, 'broken@example.com')
+    assert.match(results[1].error, /wsHost/)
+    assert.match(results[4].error, /空|empty/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('one broken file fails alone: bad JSON, missing fields and a vendor refusal keep their own rows', { timeout: 30_000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
   const vendor = fakeVendorFetch({ failRefreshFor: new Set(['rt-test-dead@example.com']) })
