@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AwsQuickNativePlugin } from '../index.mjs'
-import { createSessionStore as createOAuthStore, keyForSession, isDeviceId } from 'magpie-aws-quick/lib/oauth.mjs'
+import { createSessionStore as createOAuthStore, keyForSession, isDeviceId } from '../lib/oauth.mjs'
 
 function camelRecord(email, over = {}) {
   return {

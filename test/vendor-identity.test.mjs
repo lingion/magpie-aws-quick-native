@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createNativeBridge } from '../lib/native.mjs'
-import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
 
 // Wall-clock wait, not a tick count: the retry path sleeps real
 // milliseconds, and on a fast machine (or under Bun) 20k setImmediate ticks
@@ -125,7 +125,7 @@ const request = (text, tools) => ({ model: 'smart', stream: false, tools, messag
 // The upstream plugin's current identity, read from the installed upstream
 // source (the same place the implementation must take it from).
 function upstreamIdentity() {
-  const src = readFileSync(fileURLToPath(import.meta.resolve('magpie-aws-quick/lib/handler.mjs')), 'utf8')
+  const src = readFileSync(fileURLToPath(new URL('../lib/handler.mjs', import.meta.url).href), 'utf8')
   return {
     surface: /const SURFACE = '([^']+)'/.exec(src)?.[1],
     appVersion: /const APP_VERSION = '([^']+)'/.exec(src)?.[1],

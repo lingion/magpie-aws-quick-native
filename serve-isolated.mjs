@@ -11,8 +11,8 @@ import { createServer } from 'node:http'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import nodePath from 'node:path'
-import { handleChatCompletions, handleModels } from 'magpie-aws-quick/lib/handler.mjs'
-import { createSessionStore as createThreadStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
+import { handleChatCompletions, handleModels } from './lib/handler.mjs'
+import { createSessionStore as createThreadStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleMessages } from './lib/anthropic.mjs'
 import { handleResponses } from './lib/responses.mjs'
@@ -20,7 +20,7 @@ import {
   createSessionStore as createOAuthStore,
   createDirectBackend,
   oauthDeviceId,
-} from 'magpie-aws-quick/lib/oauth.mjs'
+} from './lib/oauth.mjs'
 
 const port = Number(process.env.PORT || 8742)
 const host = process.env.HOST || '127.0.0.1'

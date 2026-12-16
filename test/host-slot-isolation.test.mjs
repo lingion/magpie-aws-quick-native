@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createNativeBridge } from '../lib/native.mjs'
-import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
 
 const tick = () => new Promise((r) => setTimeout(r, 1))
 async function until(fn, what, ms = 20_000) {

@@ -10,7 +10,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { turnText, turnDirective, primeText, TURN_DIRECTIVE_HEAD } from '../lib/native.mjs'
-import { frameBytes, byteLen, setInstructions, UPSTREAM_TEXT_LIMIT } from 'magpie-aws-quick/lib/translate.mjs'
+import { frameBytes, byteLen, setInstructions, UPSTREAM_TEXT_LIMIT } from '../lib/translate.mjs'
 
 test('the turn Quick receives tells it to load the quickway skill before any device tool', () => {
   const text = turnText([{ role: 'user', content: '请优化 README' }], { maxBytes: 20 * 1024 })

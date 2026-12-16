@@ -18,9 +18,9 @@
 //   nativeTools   false disables the bridge; every request goes upstream
 //   (all upstream magpie-aws-quick options are passed through unchanged)
 // Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
-import { AwsQuickAuthPlugin } from 'magpie-aws-quick/index.mjs'
-import { createSessionStore as createOAuthStore, oauthDeviceId } from 'magpie-aws-quick/lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS } from 'magpie-aws-quick/lib/sessions.mjs'
+import { AwsQuickAuthPlugin } from './lib/provider.mjs'
+import { createSessionStore as createOAuthStore, oauthDeviceId } from './lib/oauth.mjs'
+import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { importAccountTexts } from './lib/import.mjs'
 
@@ -115,7 +115,7 @@ export const AwsQuickNativePlugin = async (input, options) => {
     // The bridge needs the direct (browser-login) backend. Upstream's loader
     // closes over it; recreate the same one from the stored session, keyed
     // the same way, so no upstream internals are touched.
-    const { createDirectBackend, oauthDeviceId } = await import('magpie-aws-quick/lib/oauth.mjs')
+    const { createDirectBackend, oauthDeviceId } = await import('./lib/oauth.mjs')
     const store = createOAuthStore({ dir: opts.sessionDir })
     const sess = store.get(key)
     if (!sess) return made

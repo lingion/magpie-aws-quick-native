@@ -17,7 +17,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
-import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
 
 // Wall-clock wait, not a tick count: the retry path sleeps real
 // milliseconds, and on a fast machine (or under Bun) 20k setImmediate ticks
