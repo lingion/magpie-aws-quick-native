@@ -221,6 +221,14 @@ adds:
 | `NATIVE_PRIME=0` (env) | Skip the priming turn; the request text carries the first-step note instead |
 | `NATIVE_DEBUG=1` (env) | Verbose bridge diagnostics |
 
+These upstream options also apply on the native path, with the same names and
+defaults:
+
+| Option | Effect |
+|---|---|
+| `streamContinuations` (default `1`) | A turn the server cuts off mid-stream ("Something went wrong" / `stream_truncated`) while the model has only reasoned is continued this many times on the same thread, anchored on the reasoning already captured; `0` turns it off. Once text or a tool call has reached the client, nothing is continued |
+| `thinkOnlyStallMs` (default `240000`) | Out of continuations, a reasoning-only cutoff after at least this much thinking fails as a non-retryable `422 invalid_request_error`; shorter ones keep the retryable `502` |
+
 Bridge log lines (priming outcome, setup failures, unregister failures) go to
 stderr by default; the magpie host pipes plugin stderr into its log. An
 explicitly passed `log` option still wins.
