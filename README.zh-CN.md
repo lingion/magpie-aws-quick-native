@@ -207,7 +207,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （53 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （75 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
