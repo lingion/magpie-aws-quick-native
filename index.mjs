@@ -56,6 +56,9 @@ function nativeBridgeFor(outpost, opts, identity) {
       // Default to stderr: the magpie host pipes plugin stderr into its log,
       // which is where priming outcomes and setup failures must be visible.
       log: typeof opts.log === 'function' ? (l) => opts.log(l) : (l) => console.error(l),
+      // Same option names as upstream's text-convention handler.
+      streamContinuations: opts.streamContinuations,
+      thinkOnlyStallMs: opts.thinkOnlyStallMs,
     })
     nativeBridges.set(key, bridge)
   }
