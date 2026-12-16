@@ -23,6 +23,7 @@ import { createSessionStore as createOAuthStore, oauthDeviceId } from './lib/oau
 import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { importAccountTexts } from './lib/import.mjs'
+import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
 // One bridge per account, kept at module level so its devices and threads
 // live across loader calls. Entries stay in memory on purpose: a device only
@@ -85,20 +86,37 @@ function headerOf(input, init, name) {
 
 // Wrap upstream's fetch: clone the request so the body can be read here and
 // still be read by upstream when the bridge declines it.
-function wrapFetch(upstreamFetch, bridge, opts) {
+//
+// A conversation the content filter already stopped on one account fails at
+// once here on every other account (see lib/filter-memo.mjs): the gateway
+// retries 400s on every account, and each retry used to run the model again.
+export function wrapFetch(upstreamFetch, bridge, opts = {}) {
+  const memo = opts.filterMemo ?? sharedFilterMemo
+  const log = (s) => { try { opts.log?.(s) } catch {} }
   return async function nativeFetch(input, init) {
+    let key = null
     try {
       const url = input instanceof Request ? new URL(input.url) : new URL(String(input))
       if (/\/chat\/completions\/?$/.test(url.pathname) && (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'POST') {
         const clone = input instanceof Request ? input.clone() : null
         const body = await readBody(clone ?? input, clone ? undefined : init)
+        key = conversationKey(body)
+        if (memo.seen(key)) {
+          log('[native] conversation already stopped by the content filter on another account; answering 400 content_filter without running the model')
+          return filterMemoResponse()
+        }
         const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal })
-        if (res) return res
+        if (res) {
+          if (await isContentFilterResponse(res)) memo.remember(key)
+          return res
+        }
       }
     } catch (e) {
-      try { opts.log?.(`[native] wrapper fell through: ${String(e?.message ?? e).slice(0, 160)}`) } catch {}
+      log(`[native] wrapper fell through: ${String(e?.message ?? e).slice(0, 160)}`)
     }
-    return upstreamFetch(input, init)
+    const res = await upstreamFetch(input, init)
+    if (key && await isContentFilterResponse(res)) memo.remember(key)
+    return res
   }
 }
 
