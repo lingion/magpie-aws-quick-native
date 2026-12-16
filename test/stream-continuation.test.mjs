@@ -10,9 +10,14 @@
 //    and dies the same way.
 // 3. Once visible text or a tool call has reached the client, nothing is
 //    continued: the error surfaces as before.
+// 4. Clip archive (opt-in): turns the 64KB frame cannot carry are written to
+//    disk and the frame points at the file instead of only counting them.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createNativeBridge } from '../lib/native.mjs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createNativeBridge, turnText } from '../lib/native.mjs'
 import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
 
 const tick = () => new Promise((r) => setTimeout(r, 1))
@@ -173,5 +178,61 @@ test('a cutoff after visible text is not continued', { timeout: 30_000 }, async 
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
+  }
+})
+
+const bigConvo = () => {
+  const m = [{ role: 'user', content: 'start the task' }]
+  for (let i = 0; i < 10; i++) {
+    m.push({ role: 'assistant', content: `old-reply-${i} ${'x'.repeat(12_000)}` })
+    m.push({ role: 'user', content: `old-ask-${i} ${'y'.repeat(12_000)}` })
+  }
+  m.push({ role: 'user', content: 'now continue' })
+  return m
+}
+
+test('clip archive is off by default: the frame only counts dropped turns', () => {
+  const text = turnText(bigConvo(), { maxBytes: 40_000 })
+  assert.match(text, /earlier message\(s\) omitted/)
+  assert.doesNotMatch(text, /Full text on disk/)
+})
+
+test('clip archive writes dropped turns to disk and points the frame at them', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'native-clip-'))
+  try {
+    const text = turnText(bigConvo(), { maxBytes: 40_000, archive: { tools: [{ name: 'Bash' }, { name: 'Read' }], threadId: 'thread-1', dir } })
+    const files = readdirSync(path.join(dir, 'threads'))
+    assert.equal(files.length, 1, 'one clip file')
+    const file = path.join(dir, 'threads', files[0])
+    assert.ok(text.includes(`Full text on disk: ${file}`), 'the frame names the file')
+    assert.match(text, /`Bash` or `Read`/, 'the note names the client tools that can read it')
+    assert.ok(Buffer.byteLength(text) <= 40_000 + 512, 'the note fits the frame budget')
+    const body = readFileSync(file, 'utf8')
+    assert.match(body, /old-reply-0 x{12000}/, 'dropped turns are kept at full length')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('with clipArchive on, a new thread\'s request turn carries the archive note', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'native-clip-'))
+  const prev = process.env.MAGPIE_QUICK_CLIP_DIR
+  process.env.MAGPIE_QUICK_CLIP_DIR = dir
+  const h = harness({ clipArchive: true })
+  try {
+    const pending = h.bridge.handle(request(bigConvo(), [tool('Bash')]))
+    const { ws, tid } = await h.primeAndWait()
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const res = await pending
+    assert.equal(res.status, 200)
+    assert.match(ws.userMessages()[1].text, /Full text on disk: /)
+    assert.equal(readdirSync(path.join(dir, 'threads')).length, 1)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+    if (prev === undefined) delete process.env.MAGPIE_QUICK_CLIP_DIR
+    else process.env.MAGPIE_QUICK_CLIP_DIR = prev
+    rmSync(dir, { recursive: true, force: true })
   }
 })

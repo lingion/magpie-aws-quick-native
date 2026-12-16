@@ -59,6 +59,7 @@ function nativeBridgeFor(outpost, opts, identity) {
       // Same option names as upstream's text-convention handler.
       streamContinuations: opts.streamContinuations,
       thinkOnlyStallMs: opts.thinkOnlyStallMs,
+      clipArchive: opts.clipArchive,
     })
     nativeBridges.set(key, bridge)
   }
