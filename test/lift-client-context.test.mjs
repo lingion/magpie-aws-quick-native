@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { liftClientContext, composeSystemText, CLIENT_CONTEXT_HEAD } from '../lib/native.mjs'
-import { setInstructions, frameBytes, UPSTREAM_TEXT_LIMIT } from 'magpie-aws-quick/lib/translate.mjs'
+import { setInstructions, frameBytes, UPSTREAM_TEXT_LIMIT } from '../lib/translate.mjs'
 
 const CODEX_INSTRUCTIONS = '# AGENTS.md instructions for /Users/me/project\n\n<INSTRUCTIONS>\n## Core Rules\n- Always run the tests.\n- Never commit secrets.\n</INSTRUCTIONS>'
 const CODEX_ENVIRONMENT = '<environment_context>\n  <cwd>/Users/me/project</cwd>\n  <shell>zsh</shell>\n</environment_context>'

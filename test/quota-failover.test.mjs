@@ -12,7 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { createNativeBridge } from '../lib/native.mjs'
-import { createSessionStore } from 'magpie-aws-quick/lib/sessions.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
 
 const QUOTA_SENTENCE = "You've reached your usage limit. Check your profile for details."
 

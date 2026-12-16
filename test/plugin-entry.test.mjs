@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AwsQuickNativePlugin } from '../index.mjs'
-import { createSessionStore as createOAuthStore } from 'magpie-aws-quick/lib/oauth.mjs'
+import { createSessionStore as createOAuthStore } from '../lib/oauth.mjs'
 
 const tick = () => new Promise((r) => setTimeout(r, 1))
 async function until(fn, what, ms = 20_000) {
