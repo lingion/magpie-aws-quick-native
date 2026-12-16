@@ -295,6 +295,74 @@ test('text held back by the quota check comes before the tool call that follows 
   }
 })
 
+const BLOCKED_SENTENCE = 'That content did not pass our automated check. Try asking again - a small rephrase usually helps.'
+const sayBlocked = (ws, tid) => {
+  for (const part of ['That content ', 'did not pass our automated check. ', 'Try asking again - ', 'a small rephrase usually helps.']) {
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: part } })
+  }
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+}
+
+test('the content-check sentence as a whole reply is a 400 content_filter error, not a 200 reply', { timeout: 30_000 }, async () => {
+  const h = harness()
+  try {
+    const pending = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    sayBlocked(ws, tid)
+    const res = await pending
+
+    assert.ok(res, 'the bridge answered itself instead of resending through the text-convention path')
+    assert.equal(res.status, 400, 'a content block is a client-side error code, not 200 and not a quota 429')
+    const data = await res.json()
+    assert.equal(data.error.type, 'invalid_request_error')
+    assert.equal(data.error.code, 'content_filter')
+    assert.match(data.error.message, /automated check/, 'the reason reaches the client')
+    assert.ok(!data.choices, 'the sentence is not delivered as model output')
+    assert.equal(h.probes.length, 0, 'the account is not marked exhausted')
+    assert.equal(h.bridge.deviceCount, 0, 'the device of the failed turn was released')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('a streaming request gets the content-check 400 as its HTTP status', { timeout: 30_000 }, async () => {
+  const h = harness()
+  try {
+    const pending = h.bridge.handle(request('read the file', { stream: true }))
+    const { ws, tid } = await h.primed(0)
+    sayBlocked(ws, tid)
+    const res = await pending
+
+    assert.ok(res)
+    assert.equal(res.status, 400)
+    assert.match(res.headers.get('content-type') || '', /json/)
+    assert.equal((await res.json()).error.code, 'content_filter')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('a reply that only starts like the content-check sentence is delivered unchanged', { timeout: 30_000 }, async () => {
+  const h = harness()
+  try {
+    const pending = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    const text = 'That content did not change, so nothing to do.'
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'That content did not ' } })
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'change, so nothing to do.' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const res = await pending
+
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).choices[0].message.content, text)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
 test('the full quota sentence constant matches what the account sends', () => {
   assert.equal(QUOTA_SENTENCE, ["You've reached ", 'your usage limit. ', 'Check your profile ', 'for details.'].join(''))
 })
