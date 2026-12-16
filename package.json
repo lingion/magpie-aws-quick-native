@@ -21,7 +21,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "magpie-aws-quick": "0.1.20"
+    "magpie-aws-quick": "0.1.21"
   },
   "keywords": [
     "magpie",
