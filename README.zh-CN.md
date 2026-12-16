@@ -86,6 +86,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号 |
 | 内容审核 | 原生通道：Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号。文字约定通道：回复只有这句审核提示时返回 400 `content_filter`（`invalid_request_error`），不再当 200 回复；流头已发出时，以 `content_filter` 错误事件结束流；被拦的回合不会在新线程上重发 |
 | 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
+| 套餐不含 advanced | 原生通道：advanced 回合被回 "Something went wrong" 时，换新线程按 smart 重试一次；smart 能用，这个账号之后一律按 smart 发。smart 重试碰到用量上限照样返回 429。文字约定通道原本就这样处理 |
 | 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；不装本插件时，可改用上游 magpie-aws-quick |
 
 ## 接入方式
@@ -125,7 +126,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 81 项 node --test 回归用例
+├── test/               # 85 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -212,7 +213,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （81 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （85 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
