@@ -91,6 +91,9 @@ Amazon Quick chat service (direct OAuth session)
 | Client identity | surfaceType / appVersion read from the pinned upstream source at load time: one desktop client per OAuth session |
 | Device slots | Deterministic per host and slot (at most 4); restart re-registers the same ids; a slot is reused only after its unregister settles |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
+| Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once |
+| Content check | Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched |
+| Stream cutoffs | A turn cut off while only reasoning continues once on the same thread; after 4 minutes of thinking it fails with 422, which clients do not retry |
 | Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; removing the plugin hands serving back to upstream |
 
 ## How it hooks in
