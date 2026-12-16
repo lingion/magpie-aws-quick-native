@@ -1,6 +1,7 @@
 MIT License
 
 Copyright (c) 2026 lingion
+Copyright (c) 2026 magpie-aws-quick contributors (lib/provider.mjs and the files it imports, from magpie-aws-quick 0.1.21)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
