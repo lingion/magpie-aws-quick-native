@@ -38,9 +38,9 @@ Quick 的协议没有"调用方自己执行的工具"通道。上游
 
 本插件把这条约定换成 Quick 桌面客户端自己用的通道：注册一个虚拟 QuickWay
 设备，设备工具就是客户端的 OpenAI 工具，以该设备身份连 socket，让 Quick
-原生调用。登录、账号、用量、文字约定兜底全部沿用上游。已发布的
-`magpie-aws-quick` 包是锁定版本的依赖，它自己的 loader 原样运行，本插件只包住
-loader 返回的 fetch。上游更新覆盖不到桥。
+原生调用。登录、账号、用量、文字约定兜底都跑在上游代码上：
+magpie-aws-quick 0.1.21（MIT）已复制进 `lib/`，入口为 `lib/provider.mjs`。
+本插件运行这个 loader，再包住它返回的 fetch。没有 npm 依赖，上游发版覆盖不到桥。
 
 ```
 Codex / Claude Code / 任意 magpie 客户端
@@ -49,12 +49,12 @@ Codex / Claude Code / 任意 magpie 客户端
 magpie 网关 (127.0.0.1:3425)
         |  OpenAI Chat Completions
         v
-本插件 = 上游 loader + 包一层的 fetch
+本插件 = provider loader（lib/provider.mjs）+ 包一层的 fetch
         |                              |
         |  浏览器登录态 + 客户端工具     |  带图片 · 无工具 · 非直连会话
         |                              |  · 桥建立失败
         v                              v
-原生设备工具桥                    上游文字约定（原样）
+原生设备工具桥                    文字约定（lib/handler.mjs）
         |  注册虚拟 QuickWay 设备（设备工具 = 客户端工具）
         |  预加载回合加载设备技能，然后才发用户的话
         |  双向 WebSocket：原生工具调用发出，结果送回
@@ -78,33 +78,35 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 |---|---|
 | 原生工具 | 客户端工具以真实的 Quick 设备工具调用执行，不走文字约定 |
 | 指令抬升 | AGENTS.md / CLAUDE.md 与环境块走应用指令通道 |
-| 上游完整保留 | 登录、账号、用量、线程复用、配额路由、兜底全是上游的 |
+| 上游代码 | 登录、账号、用量、线程复用、配额路由、兜底跑在复制来的 magpie-aws-quick 0.1.21 代码上 |
 | 中性身份 | 设备名 `QuickWay Client 1` 到 `4`；发给厂商的任何内容不出现网关名字 |
-| 客户端标识 | surfaceType / appVersion 加载时读锁定上游源码，同一 OAuth 会话只呈现同一个桌面客户端 |
+| 客户端标识 | surfaceType / appVersion 加载时读本仓库的 `lib/handler.mjs`，同一 OAuth 会话只呈现同一个桌面客户端 |
 | 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；重启复用同批 id；槽位等注销落定才复用 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
 | 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号 |
-| 内容审核 | Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号 |
+| 内容审核 | 原生通道：Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号。文字约定通道：回复只有这句审核提示时返回 400 `content_filter`（`invalid_request_error`），不再当 200 回复；流头已发出时，以 `content_filter` 错误事件结束流；被拦的回合不会在新线程上重发 |
 | 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
-| 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；移除插件即交还原版上游 |
+| 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；不装本插件时，可改用上游 magpie-aws-quick |
 
 ## 接入方式
 
-- 提供方 id 仍是 `aws-quick`，上游登录的账号直接用，不需要第二次登录。
+- 提供方 id 仍是 `aws-quick`。上游插件登录的账号直接用（会话存储和账号键
+  相同），不需要第二次登录。
 - 两个插件声明同一个提供方 id 时宿主只跑一个：后加载的赢，或者用户在
-  plugins.json 的 `prefer` 里指定。与上游并装即由本插件接管服务；移除本
-  插件即把服务交还原版上游，不留痕迹。
-- 带图片、无工具、非直连会话的请求，以及桥建立失败之后，原样交给上游 fetch。
+  plugins.json 的 `prefer` 里指定。与上游并装时，两者共用 `aws-quick`，
+  按这条规则选一个。也可以不装本插件，直接用上游。
+- 带图片、无工具、非直连会话的请求，以及桥建立失败之后，交给
+  `lib/handler.mjs` 的文字约定处理器（本仓库自带的副本）。
 
 ## 面向厂商的身份
 
 - 发给 Amazon 的任何内容都不出现网关名字。设备用中性名称注册
   （`QuickWay Client 1` 到 `QuickWay Client 4`），路由文本只引用这个名称
   和设备 id。
-- 客户端标识（surfaceType / appVersion）在加载时从已安装上游插件的源码
-  读取，同一 OAuth 会话上本桥与锁定版本的上游依赖呈现同一个桌面客户端。
-  依赖锁死精确版本，本包升级该依赖时标识随之更新，两条路径始终用同一份
-  副本。上游的 `surfaceType` / `appVersion` 选项在这里同样生效。
+- 客户端标识（surfaceType / appVersion）在加载时从本仓库的
+  `lib/handler.mjs` 读取。本桥和文字约定通道读同一个文件，同一 OAuth 会话上
+  呈现同一个桌面客户端。上游的 `surfaceType` / `appVersion` 选项在这里同样
+  生效。
 - 设备 id 按主机加槽位确定性生成，种子含会话存储里每主机随机的
   `device_id`：同一账号上的两台主机绝不会算出相同 id。putOutpost 按 id
   覆盖写入，网关重启后重新注册同一批设备，不在账号上累积新注册。
@@ -113,8 +115,9 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 
 ```
 magpie-aws-quick-native/
-├── index.mjs           # 插件入口：运行上游 loader，包住其 fetch
+├── index.mjs           # 插件入口：运行 lib/provider.mjs 的 loader，包住其 fetch
 ├── lib/
+│   ├── provider.mjs + {handler,oauth,…}.mjs  # 来自 magpie-aws-quick 0.1.21 的 provider 代码
 │   ├── import.mjs      # 凭证 JSON 批量导入账号（auth.import）
 │   ├── native.mjs      # 设备工具桥本体（槽位、预加载、socket、回合）
 │   ├── anthropic.mjs   # Anthropic Messages 与 Chat Completions 互译
@@ -122,18 +125,17 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 53 项 node --test 回归用例
+├── test/               # 81 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
 ## 环境要求
 
 - **magpie**（OpenCode 插件宿主）。
-- 一个经上游**浏览器 OAuth** 登录的 Amazon Quick 账号
+- 一个经**浏览器 OAuth** 登录的 Amazon Quick 账号
   （`magpie login aws-quick`）。原生桥服务浏览器登录态；桌面本地凭据会话
-  仍按上游处理。
-- Node 22+ 用于跑测试和隔离代理。插件本体纯 ESM，唯一依赖是锁定版本的
-  `magpie-aws-quick`。
+  走文字约定通道。
+- Node 22+ 用于跑测试和隔离代理。插件本体纯 ESM，没有 npm 依赖。
 
 ## 快速开始
 
@@ -187,11 +189,11 @@ claude
 
 ## 配置
 
-上游 `magpie-aws-quick` 的全部选项原样透传。本插件新增：
+上游 `magpie-aws-quick` 0.1.21 的全部选项照旧可用。本插件新增：
 
 | 开关 | 作用 |
 |---|---|
-| `nativeTools: false`（插件选项） | 关闭桥，全部请求走上游 |
+| `nativeTools: false`（插件选项） | 关闭桥，全部请求走文字约定通道 |
 | `AWS_QUICK_NATIVE=0`（环境变量） | 同上，从环境关闭 |
 | `NATIVE_PRIME=0`（环境变量） | 跳过预加载回合，改由请求文本自带首步提示 |
 | `NATIVE_DEBUG=1`（环境变量） | 桥的详细诊断输出 |
@@ -210,7 +212,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （75 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （81 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
@@ -219,7 +221,7 @@ bun test    # 同一套用例在 bun 下跑
 - 按宿主真实加载方式（插件导出、auth.loader、返回的 fetch）加载本包，必须
   注册设备并以 native 响应 id 作答，文字约定兜底过不了这条。
 - 发给厂商的任何请求（设备注册、socket URL、每一帧）不出现网关名字；线上
-  surface 与 appVersion 等于锁定上游的值，标识读取器跟随改动的常量。
+  surface 与 appVersion 等于 `lib/handler.mjs` 里的值，标识读取器跟随改动的常量。
 - 同一账号上两台主机注册不同设备 id；同一主机重启复用同批 id；槽位等注销
   落定才复用（按序重放厂商侧注册表验证）。
 - surfaceType / appVersion 选项到达每一帧；qbs 调用走注入的 `fetchImpl`，
@@ -245,7 +247,7 @@ QUICK_SESSION_DIR=/path/to/copied-session-dir PORT=8742 node serve-isolated.mjs
 | `QUICK_SESSION_DIR` | 存放会话副本 `oauth-sessions.json` 的目录 |
 | `QUICK_ACCOUNT_KEY` | 用副本里哪个账号（缺省第一个） |
 | `PORT` / `HOST` | 监听地址（缺省 `127.0.0.1:8742`） |
-| `NATIVE=0` | 不带桥运行（只走上游路径） |
+| `NATIVE=0` | 不带桥运行（只走文字约定通道） |
 | `DUMP_DIR` | 把每个请求体写成 JSON 文件存到该目录 |
 
 `probe-e2e.mjs` 对着这个代理跑脚本化代理循环：发真实工具规格、本地执行收到
@@ -266,7 +268,8 @@ Amazon/AWS 无隶属或背书关系。它使用与 Quick 桌面客户端相同�
 
 ## 许可证
 
-MIT，上游依赖同为 MIT。
+MIT。包含 [magpie-aws-quick](https://github.com/httpdone/magpie-aws-quick)
+0.1.21 的代码（MIT），其版权声明保留在 LICENSE 中。
 
 ## 维护者
 
