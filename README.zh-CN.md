@@ -83,6 +83,9 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 客户端标识 | surfaceType / appVersion 加载时读锁定上游源码，同一 OAuth 会话只呈现同一个桌面客户端 |
 | 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；重启复用同批 id；槽位等注销落定才复用 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
+| 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号 |
+| 内容审核 | Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号 |
+| 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
 | 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；移除插件即交还原版上游 |
 
 ## 接入方式
