@@ -228,6 +228,7 @@ defaults:
 |---|---|
 | `streamContinuations` (default `1`) | A turn the server cuts off mid-stream ("Something went wrong" / `stream_truncated`) while the model has only reasoned is continued this many times on the same thread, anchored on the reasoning already captured; `0` turns it off. Once text or a tool call has reached the client, nothing is continued |
 | `thinkOnlyStallMs` (default `240000`) | Out of continuations, a reasoning-only cutoff after at least this much thinking fails as a non-retryable `422 invalid_request_error`; shorter ones keep the retryable `502` |
+| `clipArchive: true` (default off) | On a new thread, the turns the 64 KB frame cannot carry are written to a clip file (upstream's clip directory; `MAGPIE_QUICK_CLIP_DIR` overrides it) and the "N earlier message(s) omitted" marker becomes a note with the file path and the client tools that can read it. Off, the frame only counts the dropped turns. `clipArchiveUpload` is not used on the native path |
 
 Bridge log lines (priming outcome, setup failures, unregister failures) go to
 stderr by default; the magpie host pipes plugin stderr into its log. An

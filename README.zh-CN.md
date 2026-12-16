@@ -199,6 +199,7 @@ claude
 |---|---|
 | `streamContinuations`（默认 `1`） | 服务端在模型只输出了思考时中途掐断本轮（"Something went wrong" / `stream_truncated`），在同一线程上按已拿到的思考续写，最多这么多次；`0` 为关闭。正文或工具调用一旦发给客户端就不再续写 |
 | `thinkOnlyStallMs`（默认 `240000`） | 续写次数用完后，思考时长达到该值的纯思考截断以不可重试的 `422 invalid_request_error` 失败；更短的仍是可重试的 `502` |
+| `clipArchive: true`（默认关闭） | 新线程上，64 KB 帧装不下的早期轮次写入裁剪文件（上游的裁剪目录，可用 `MAGPIE_QUICK_CLIP_DIR` 覆盖），"N earlier message(s) omitted" 标记换成一段说明，写明文件路径和能读它的客户端工具。关闭时帧里只记丢掉的轮数。原生通道不使用 `clipArchiveUpload` |
 
 桥日志（预加载结果、建立失败、注销失败）默认落 stderr，magpie 宿主把插件
 stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
