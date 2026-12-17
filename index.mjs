@@ -18,6 +18,7 @@
 //   nativeTools   false disables the bridge; every request goes upstream
 //   (all upstream magpie-aws-quick options are passed through unchanged)
 // Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
+import { createHash } from 'node:crypto'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId } from './lib/oauth.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
@@ -92,7 +93,19 @@ function headerOf(input, init, name) {
 // retries 400s on every account, and each retry used to run the model again.
 export function wrapFetch(upstreamFetch, bridge, opts = {}) {
   const memo = opts.filterMemo ?? sharedFilterMemo
-  const log = (s) => { try { opts.log?.(s) } catch {} }
+  // Hosts pass options as plain JSON, so opts.log is usually absent. Default to
+  // stderr like the bridge does (the host pipes it into its log); without this
+  // the memo's own lines never appeared anywhere.
+  const log = (s) => { try { (typeof opts.log === 'function' ? opts.log : (l) => console.error(l))(s) } catch {} }
+  // The gateway shows only the FINAL error of a failed chain, and when every
+  // account left is resting, a resting account's stored refusal in its place.
+  // Every answer that is an error therefore names the account that gave it, by
+  // a short hash, so the chain can be read back from the log.
+  const account = opts.identityKey ? createHash('sha256').update(String(opts.identityKey)).digest('hex').slice(0, 6) : '-'
+  const answered = (res) => {
+    if (res && res.status >= 400 && res.status !== 499) log(`[native] account ${account} answered ${res.status}`)
+    return res
+  }
   return async function nativeFetch(input, init) {
     let key = null
     try {
@@ -103,12 +116,12 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
         key = conversationKey(body)
         if (memo.seen(key)) {
           log('[native] conversation already stopped by the content filter on another account; answering 400 content_filter without running the model')
-          return filterMemoResponse()
+          return answered(filterMemoResponse())
         }
         const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal })
         if (res) {
           if (await isContentFilterResponse(res)) memo.remember(key)
-          return res
+          return answered(res)
         }
       }
     } catch (e) {
@@ -116,7 +129,7 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
     }
     const res = await upstreamFetch(input, init)
     if (key && await isContentFilterResponse(res)) memo.remember(key)
-    return res
+    return answered(res)
   }
 }
 
@@ -146,7 +159,7 @@ export const AwsQuickNativePlugin = async (input, options) => {
     })
     const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
     if (!bridge) return made
-    return { ...made, fetch: wrapFetch(made.fetch, bridge, opts) }
+    return { ...made, fetch: wrapFetch(made.fetch, bridge, { ...opts, identityKey: key }) }
   }
   // Bulk sign-in from credential JSON files (magpie's "Import accounts from
   // a file…"): each file is checked with a real OIDC refresh and saved under
