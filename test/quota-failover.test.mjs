@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
+import { handleChatCompletions, resetQuotaWindows, seedQuotaWindowForTest } from '../lib/handler.mjs'
 
 const QUOTA_SENTENCE = "You've reached your usage limit. Check your profile for details."
 
@@ -230,6 +231,27 @@ test('the cooldown 429 states this account and its reset, with no claim about an
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
+  }
+})
+
+test('text path: the cooldown 429 states this account and its reset, with no claim about another account', { timeout: 30_000 }, async () => {
+  const identity = 'quota-wording-text-path'
+  seedQuotaWindowForTest(identity, { until: Date.now() + 200 * 60_000, probedAt: Date.now() })
+  try {
+    const res = await handleChatCompletions({
+      body: { model: 'smart', stream: false, messages: [{ role: 'user', content: 'hello' }] },
+      outpostMgr: { ensure: async () => ({ direct: true, outpostId: async () => '', session: async () => ({}) }) },
+      sessions: createSessionStore(),
+      options: { identity, log: () => {} },
+    })
+    assert.equal(res.status, 429)
+    const data = await res.json()
+    assert.equal(data.error.type, 'rate_limit_error')
+    assert.equal(data.error.message, COOLDOWN_429)
+    assert.doesNotMatch(data.error.message, /another account|failing fast/i)
+    assert.equal(res.headers.get('retry-after'), String(200 * 60))
+  } finally {
+    resetQuotaWindows()
   }
 })
 
