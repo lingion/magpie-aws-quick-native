@@ -202,6 +202,37 @@ test('after exhaustion the account fails fast with the reset time, without regis
   }
 })
 
+// The 429 text has two readers. The gateway pulls the rest period out of
+// "resets in 3h 20m" (and Retry-After). A person reads the whole text whenever
+// the gateway ends a failed chain with this account's refusal as the final
+// error: on 2026-12-17 a request that 57 accounts had refused on content
+// grounds ended in one resting account's stored 429, and its trailing
+// "Failing fast so another account can serve the request." promised a
+// hand-over that had already been used up. So the text says only what is true
+// of this account: that it is out of usage and when it resets.
+const COOLDOWN_429 = 'Amazon Quick usage limit reached; this account resets in 3h 20m (session window).'
+
+test('the cooldown 429 states this account and its reset, with no claim about another account', { timeout: 30_000 }, async () => {
+  const h = harness({ quotaProbe: async () => ({ session: { exhausted: true, resumeInMinutes: 200 } }) })
+  try {
+    const first = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    h.sayQuota(ws, tid)
+    assert.equal((await first).status, 429)
+
+    const res = await h.bridge.handle(request('read another file'))
+    assert.ok(res)
+    assert.equal(res.status, 429)
+    const data = await res.json()
+    assert.equal(data.error.message, COOLDOWN_429)
+    assert.doesNotMatch(data.error.message, /another account|failing fast/i)
+    assert.equal(res.headers.get('retry-after'), String(200 * 60))
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
 test('the account serves again once the usage probe shows capacity', { timeout: 30_000 }, async () => {
   let t = Date.now()
   let exhausted = true
