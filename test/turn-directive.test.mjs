@@ -30,6 +30,19 @@ test('the directive names the skill loader with the exact skill name', () => {
   assert.ok(directive.includes('skill_name "quickway"'))
 })
 
+test('the directive names the callable form and forbids calling the device offline', () => {
+  const directive = turnDirective()
+
+  // The old directive said "the exact names listed in the tool routing
+  // instructions"; those are wire names that Quick cannot call without the
+  // device prefix, and a failed call was read as the device being offline.
+  assert.match(directive, /exact callable names the skill lists for this device/)
+  assert.doesNotMatch(directive, /using the exact names listed in the tool routing/)
+  assert.match(directive, /do not say that the device, the computer, the CLI or any tool is offline/)
+  assert.match(directive, /a "no connector id" failure only means the tool name was wrong/)
+  assert.match(directive, /for any other tool error, quote it and carry on/)
+})
+
 test('a turn with nothing to say still carries the directive', () => {
   const text = turnText([], { maxBytes: 20 * 1024 })
 

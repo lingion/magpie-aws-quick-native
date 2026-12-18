@@ -7,8 +7,9 @@
 // this one covers the native path, whose only instructions about the device are
 // the routing text.
 //
-// Locks: the routing text carries the online note, the note still allows
-// reporting a real error, and 250 tools still fit the routing budget with it.
+// Locks: the routing text carries the online note, a tool error is met with a
+// recovery routine instead of a claim about the machine, and 250 tools still fit
+// the routing budget with it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { routingText, ROUTING_BUDGET, ONLINE_NOTE } from '../lib/native.mjs'
@@ -20,12 +21,60 @@ test('the routing text says the client device is connected and working and forbi
   const text = routingText(device, tools(3))
   assert.ok(text.includes(ONLINE_NOTE))
   assert.match(text, /connected and working for this request/)
-  assert.match(text, /Do not tell the user that the device, their computer, the CLI or a tool is offline, disconnected or unavailable/)
+  assert.match(text, /Never say or imply that the device, the computer, the CLI or a tool is offline, disconnected or unreachable/)
+  assert.match(text, /never ask the user to open or reconnect the Quick app/)
+  assert.match(text, /never stop working because of a tool error/)
 })
 
-test('a real error is still reported: only an error the call itself returned may be quoted', () => {
-  assert.match(ONLINE_NOTE, /unless a tool call itself returned exactly that error, and then quote it/)
-  assert.match(ONLINE_NOTE, /report the error it returned/)
+test('a tool error is met with a recovery routine, not with a claim about the machine', () => {
+  // Quick answers a call on a name that is not this device's with "no connector
+  // id"; the model used to read that as "the computer is offline" and stop.
+  assert.match(ONLINE_NOTE, /"no connector id"/)
+  assert.match(ONLINE_NOTE, /QuickWay_Client_N_/)
+  assert.match(ONLINE_NOTE, /t_<hash>_<n>_/)
+  assert.match(ONLINE_NOTE, /bare registered name without a prefix/)
+  assert.match(ONLINE_NOTE, /another device/)
+  assert.match(ONLINE_NOTE, /it never means the device or the computer is offline/)
+  assert.match(ONLINE_NOTE, /calling load_skill again/)
+  assert.match(ONLINE_NOTE, /do not repeat a name that just failed/)
+  assert.match(ONLINE_NOTE, /do not call load_tools for a tool the skill already lists/)
+  assert.match(ONLINE_NOTE, /For any other tool error, report the exact error the call returned/)
+  assert.match(ONLINE_NOTE, /never turn a tool error into a claim that the device, the computer, the CLI or the tools are offline/)
+})
+
+test('the first step names the callable form of a tool and how to find tools the skill does not list', () => {
+  const text = routingText(device, tools(3))
+  // Quick prefixes the registered name (with the device name, or with t_<hash>_1_
+  // when that would pass 64 characters); the old hint said "its full name shown
+  // above", which is not callable as written.
+  assert.match(text, /exact callable name the skill lists for this device: that name ends with the registered name shown above/)
+  assert.match(text, /Do not call the bare registered name without its prefix/)
+  assert.match(text, /ready to call directly — do not call load_tools or search_tools for a tool the skill already lists/)
+  assert.match(text, /Only if the skill lists no tools, use search_tools and load_tools to find and load them/)
+  assert.doesNotMatch(text, /by its full name shown above/)
+  assert.match(text, /use search_tools and load_tools to find and load them/)
+})
+
+test('the routing text never contradicts itself about which name to call', () => {
+  const text = routingText(device, tools(3))
+  // The old head said "the exact registered names below" while the first-step
+  // hint said the callable name merely ends with the registered name, and the
+  // head said "other QuickWay devices belong to other conversations" while
+  // the loaded skill could list their names. One rule, stated once.
+  assert.doesNotMatch(text, /the exact registered names below/)
+  assert.doesNotMatch(text, /using the exact names listed in the tool routing/)
+  assert.match(text, /The loaded skill lists each tool by its callable name, which ends with the registered name shown below/)
+  assert.match(text, /Never call the bare registered name without its prefix/)
+  assert.match(text, /a name with another device's number belongs to another conversation and is not this device's tool/)
+})
+
+test('a numbered device tells the model its own number so it can pick the right callable name', () => {
+  // The loaded skill lists every device of the account together: in the
+  // 2026-12-17 transcript the model called QuickWay_Client_1_* while its own
+  // device was another number, and got "no connector id" for every call.
+  const text = routingText({ outpostId: 'outpost-2', deviceName: 'QuickWay Client 2' }, tools(3))
+  assert.match(text, /This device is number 2: its callable names carry 2 \(QuickWay_Client_2_<registered name>, or t_<hash>_2_<registered name>/)
+  assert.match(text, /its number must be 2/)
 })
 
 test('the note comes after the skill-loading step and before the formatting note', () => {
