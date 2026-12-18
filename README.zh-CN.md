@@ -81,10 +81,11 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 上游代码 | 登录、账号、用量、线程复用、配额路由、兜底跑在复制来的 magpie-aws-quick 0.1.21 代码上 |
 | 中性身份 | 设备名 `QuickWay Client 1` 到 `4`；发给厂商的任何内容不出现网关名字 |
 | 客户端标识 | surfaceType / appVersion 加载时读本仓库的 `lib/handler.mjs`，同一 OAuth 会话只呈现同一个桌面客户端 |
-| 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；重启复用同批 id；槽位等注销落定才复用 |
+| 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；同一安装的所有宿主共用一张租约表，更新期间新旧宿主不会占同一槽位；重启复用同批 id；槽位等注销落定才复用 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
-| 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号 |
+| 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号。文案写明是哪个桶先耗尽：`(session window)` 或 `(monthly allowance)` |
 | 内容审核 | 原生通道：Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号。文字约定通道：回复只有这句审核提示时返回 400 `content_filter`（`invalid_request_error`），不再当 200 回复；流头已发出时，以 `content_filter` 错误事件结束流；被拦的回合不会在新线程上重发 |
+| 离线声明 | 路由说明写明本设备的编号和可调用名（skill 列出的设备前缀加注册名），声明设备已连接并在工作，禁止说离线。回合开头把已连接的设备说成离线，或 Quick 报 `no connector id` 后没有调用任何工具就结束的回合，会在新设备上重来（最多两次）；思考里提到这个报错随后调用了工具，算作恢复，原样交付 |
 | 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
 | 套餐不含 advanced | 原生通道：advanced 回合被回 "Something went wrong" 时，换新线程按 smart 重试一次；smart 能用，这个账号之后一律按 smart 发。smart 重试碰到用量上限照样返回 429。文字约定通道原本就这样处理 |
 | 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；不装本插件时，可改用上游 magpie-aws-quick |
