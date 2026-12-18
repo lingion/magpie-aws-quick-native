@@ -103,7 +103,7 @@ function harness() {
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 const request = (text, tools) => ({ model: 'smart', stream: false, tools, messages: [{ role: 'system', content: 'You are a test client.' }, { role: 'user', content: text }] })
 
-test('a thread abandoned because the tool set changed releases its device at once', { timeout: 30_000 }, async () => {
+test('a thread abandoned because the tool set changed while it waits for a result releases its device at once', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     // First request: the thread answers with a tool call that stays outstanding.
@@ -114,7 +114,8 @@ test('a thread abandoned because the tool set changed releases its device at onc
     assert.equal(h.bridge.deviceCount, 1, 'the thread waits for the tool result')
 
     // Second request: the same conversation with the tool result, plus one tool
-    // the thread never had. The bridge starts a fresh thread.
+    // the thread never had. The call ids belong to the old device, so it cannot
+    // be re-registered mid-wait: the bridge starts a fresh thread.
     const second = h.bridge.handle({
       model: 'smart',
       stream: false,
@@ -130,11 +131,8 @@ test('a thread abandoned because the tool set changed releases its device at onc
     const res = await second
 
     assert.ok(res, 'the second request was served by the bridge')
-    assert.ok(h.logs.some((l) => l.includes('not resuming: tool names changed')), 'the thread was not resumed')
+    assert.ok(h.logs.some((l) => l.includes('while waiting for a tool result')), 'the thread was not resumed')
     assert.ok(h.unregistered().includes(h.registered()[0].id), 'the abandoned device was unregistered')
-    // The second thread's turn ended with its answer, and a finished thread
-    // stays resumable (its next request continues it instead of replaying the
-    // history); only the abandoned one was released.
     assert.equal(h.bridge.deviceCount, 1, 'the abandoned device is gone, the finished thread keeps its own')
     assert.deepEqual(h.unregistered(), [h.registered()[0].id], 'exactly one device was unregistered')
   } finally {
@@ -166,6 +164,55 @@ test('a new thread never fails for capacity while an older thread is only waitin
     // thread ended with an answer: a finished thread stays resumable, so it
     // holds its own device (four in all).
     assert.equal(h.bridge.deviceCount, 4, 'the finished thread keeps its device for its next request')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('an idle thread keeps itself when the tool set changes: the device is re-registered in place', { timeout: 30_000 }, async () => {
+  const h = harness()
+  try {
+    // First request: the thread answers and ends idle (no outstanding call).
+    const first = h.bridge.handle(request('read the file', [tool('Read')]))
+    await h.serve(0, {})
+    const reply = (await (await first).json()).choices[0].message
+    assert.equal(reply.tool_calls ?? null, null, 'the first turn answered')
+    assert.equal(h.bridge.deviceCount, 1)
+
+    // Second request: same conversation, one more tool. The thread and its
+    // device stay; the device is re-registered with the new list, the skill is
+    // primed again on the same socket, and the history is not replayed.
+    const second = h.bridge.handle({
+      model: 'smart',
+      stream: false,
+      tools: [tool('Read'), tool('Write')],
+      messages: [
+        { role: 'system', content: 'You are a test client.' },
+        { role: 'user', content: 'read the file' },
+        reply,
+        { role: 'user', content: 'now write it' },
+      ],
+    })
+    // The re-prime turn on the same thread, then the follow-up.
+    const ws = FakeSocket.open[0]
+    const tid = ws.userMessages()[0].thread_id
+    await until(() => ws.userMessages().length >= 3, 'the re-priming turn')
+    ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await until(() => ws.userMessages().length >= 4, 'the follow-up turn')
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const res = await second
+
+    assert.ok(res, 'the second request was served by the bridge')
+    assert.equal(FakeSocket.open.length, 1, 'no second socket: the thread kept its device')
+    assert.equal(h.bridge.deviceCount, 1, 'the thread kept its device')
+    assert.deepEqual(h.unregistered(), [], 'nothing was unregistered')
+    assert.equal(h.registered().length, 2, 'the device was re-registered once with the new list')
+    assert.deepEqual(h.registered()[1].id, h.registered()[0].id, 'the same outpost id, upserted in place')
+    assert.equal(h.registered()[1].tools.length, 2, 'the new list replaced the old one')
+    assert.ok(h.logs.some((l) => l.includes('re-registered 2 tool(s)')), 'the re-registration is logged')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

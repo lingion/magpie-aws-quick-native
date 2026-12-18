@@ -24,6 +24,7 @@ import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
+import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
@@ -38,19 +39,36 @@ import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoR
 // record rather than its own context.
 const nativeBridges = new Map()
 
-function nativeBridgeFor(outpost, opts, identity) {
+function nativeBridgeFor(outpost, opts, threadIdentity) {
   if (outpost?.direct !== true || typeof outpost.session !== 'function') return null
   if (opts.nativeTools === false || opts.nativeTools === 'false' || process.env.AWS_QUICK_NATIVE === '0') return null
-  const key = String(opts.identityKey || identity)
+  const key = String(opts.identityKey || threadIdentity)
+  const identity = String(threadIdentity)
   let bridge = nativeBridges.get(key)
   if (!bridge) {
+    const sessions = createSessionStore({
+      ttlMs: SESSION_DEFAULTS.ttlMs,
+      max: SESSION_DEFAULTS.max,
+      file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
+    })
     bridge = createNativeBridge({
       backend: outpost,
-      sessions: createSessionStore({
-        ttlMs: SESSION_DEFAULTS.ttlMs,
-        max: SESSION_DEFAULTS.max,
-        file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
-      }),
+      sessions,
+      // Upstream's text path, for a replay the bridge could not avoid: it
+      // runs on this same account backend and thread store, and continues the
+      // handed-over thread instead of replaying the transcript again.
+      textPath: async (args) => {
+        // The same identity the bridge scopes its threads with: a thread the
+        // text path writes after a hand-off is found by the bridge again, and
+        // a thread the bridge wrote is found here. Two identities would put
+        // one conversation's two halves in different key spaces.
+        return handleChatCompletions({
+          ...args,
+          outpostMgr: { ensure: async () => outpost },
+          sessions,
+          options: { ...opts, identity },
+        })
+      },
       identity,
       getUser: async () => {
         try {
@@ -96,6 +114,44 @@ function headerOf(input, init, name) {
   }
 }
 
+// The conversation id a client or gateway stamps on every request of one chat.
+// Content matching alone cannot follow a client that rewrites the part of its
+// history the thread never saw (Claude Code re-emits its environment and
+// reminder blocks when a session is resumed), and a replay of that history is
+// what the model reads as a forwarded record; the id identifies the thread
+// instead (see the fallback in lib/native.mjs).
+const SESSION_HEADERS = ['x-magpie-session', 'session_id', 'x-session-id', 'x-session-affinity', 'x-client-request-id', 'x-thread-id', 'x-conversation-id', 'x-claude-code-session-id', 'x-codex-session-id']
+// Claude Code also puts its session id in metadata.user_id as a JSON string
+// ({device_id, session_id, cc_entrypoint}), which survives gateways that drop
+// the header.
+function sessionKeyFromBody(body) {
+  const meta = body?.metadata
+  if (!meta || typeof meta !== 'object') return ''
+  const raw = meta.user_id ?? meta.userId
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const j = JSON.parse(raw)
+      for (const k of ['session_id', 'sessionId']) {
+        if (typeof j?.[k] === 'string' && j[k].trim()) return j[k].trim()
+      }
+    } catch { /* not JSON */ }
+  }
+  for (const k of ['session_id', 'sessionId', 'conversation_id', 'thread_id']) {
+    if (typeof meta[k] === 'string' && meta[k].trim()) return meta[k].trim()
+  }
+  return ''
+}
+function sessionKeyOf(input, init, body) {
+  for (const name of SESSION_HEADERS) {
+    const v = headerOf(input, init, name)
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return sessionKeyFromBody(body)
+}
+// Upstream's text path must key a conversation exactly as the bridge does
+// (see provider.mjs): it is handed the same resolver through options.
+export const sessionKeyResolver = sessionKeyOf
+
 // Wrap upstream's fetch: clone the request so the body can be read here and
 // still be read by upstream when the bridge declines it.
 //
@@ -129,7 +185,16 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
           log('[native] conversation already stopped by the content filter on another account; answering 400 content_filter without running the model')
           return answered(filterMemoResponse())
         }
-        const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal })
+        const sessionKey = sessionKeyOf(input, init, body)
+        if (process.env.AWS_QUICK_NATIVE_DEBUG === '1') {
+          log(`[native] request: messages=${body.messages.length} tools=${Array.isArray(body.tools) ? body.tools.length : 0} sessionKey=${sessionKey ? sessionKey.slice(0, 8) : '-'}`)
+        }
+        // The bridge may replay a conversation it could not resume (its device
+        // mid turn, gone, rebinding failed). That replay is what the model
+        // reads as a pasted record, so a replay that fails before answering
+        // hands its thread to the text path, which continues it instead of
+        // replaying again.
+        const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal, sessionKey })
         if (res) {
           if (await isContentFilterResponse(res)) memo.remember(key)
           return answered(res)

@@ -81,14 +81,26 @@ function harness(bridgeOpts = {}) {
     ...bridgeOpts,
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
-  // Answer the priming turn and wait until the request turn has been sent.
-  const primeAndWait = async () => {
+  // Answer each turn as it is sent — the priming turn, then one turn per
+  // replayed history message — and stop before the request turn, which the
+  // test drives itself. `historyTurns` is how many earlier messages the
+  // bridge will write into the thread (see seedHistory: every user and
+  // assistant message before the final user message).
+  const primeAndWait = async ({ historyTurns = 0 } = {}) => {
     const ws = await until(() => FakeSocket.open[0], 'socket')
     await until(() => ws.userMessages().length >= 1, 'the priming turn')
     const tid = ws.userMessages()[0].thread_id
     ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    await until(() => ws.userMessages().length >= 2, 'the request turn')
+    for (let i = 0; i < historyTurns; i++) {
+      await until(() => ws.userMessages().length >= 2 + i, `history turn ${i + 1}`)
+      const m = ws.userMessages()[1 + i]
+      assert.equal(m.thread_id, tid, 'the history is written on the same thread')
+      assert.doesNotMatch(m.text, /^user: |^assistant: /m, 'a written turn is not a pasted transcript')
+      ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'noted' } })
+      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    }
+    await until(() => ws.userMessages().length >= 2 + historyTurns, 'the request turn')
     return { ws, tid }
   }
   return { bridge, logs, restore, primeAndWait }
@@ -214,20 +226,32 @@ test('clip archive writes dropped turns to disk and points the frame at them', (
   }
 })
 
-test('with clipArchive on, a new thread\'s request turn carries the archive note', { timeout: 30_000 }, async () => {
+test('a new thread receives the user turns as turns of their own and never its own replies as user text', { timeout: 30_000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'native-clip-'))
   const prev = process.env.MAGPIE_QUICK_CLIP_DIR
   process.env.MAGPIE_QUICK_CLIP_DIR = dir
   const h = harness({ clipArchive: true })
   try {
+    // Only the user's own words are written into the thread: a user turn
+    // carrying the model's own earlier reply is what it answered "this is my
+    // own output wrapped up as user input" on a live account.
+    const historyTurns = bigConvo().filter((m) => m.role === 'user').length - 1
     const pending = h.bridge.handle(request(bigConvo(), [tool('Bash')]))
-    const { ws, tid } = await h.primeAndWait()
+    const { ws, tid } = await h.primeAndWait({ historyTurns })
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const res = await pending
     assert.equal(res.status, 200)
-    assert.match(ws.userMessages()[1].text, /Full text on disk: /)
-    assert.equal(readdirSync(path.join(dir, 'threads')).length, 1)
+    const msgs = ws.userMessages()
+    // One priming turn, then the user's earlier messages as turns of their
+    // own, and the request as a plain user message. No turn is a transcript,
+    // and no turn carries the model's own earlier reply.
+    assert.ok(msgs.length > 3, 'the history was written as several turns')
+    const turns = msgs.slice(1)
+    assert.ok(turns.every((m) => !/^user: |^assistant: /m.test(m.text ?? '')), 'no turn is a pasted transcript')
+    assert.ok(turns.every((m) => m.thread_id === tid), 'one thread')
+    assert.ok(turns.every((m) => !/old-reply-\d/.test(m.text ?? '')), 'the model never gets its own reply back as user text')
+    assert.equal(turns[turns.length - 1].text.split('\n')[0], 'now continue', 'the request is the newest user message alone')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

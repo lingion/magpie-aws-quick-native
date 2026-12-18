@@ -23,11 +23,18 @@ const REAL_CLAIMS = [
   'Please open the Quick app and reconnect.',
   'No connected devices were found for this account.',
   'The Bash tool came back with a "no connector id" error.',
+  // The skill itself came back empty after a raced registration (2026-12-19):
+  // the model then reported the skill missing and asked the user to paste the
+  // file. Neither is a fact about the user's machine.
+  '- QuickWay 设备工具之前也没能加载（`quickway` 技能不存在），所以无法通过这台设备读取它。\n\n请确认文件路径是否正确，或者把 `plan.md` 的内容粘贴给我。',
+  'There is no skill named "quickway" available.',
+  '这个 quickway 技能没有加载，所以我读不到文件。',
 ]
 
 const NOT_CLAIMS = [
   '设备并没有离线，一切正常。',
   '设备是在线的，工具都正常。',
+  'quickway 技能不存在并不代表设备离线，重试一次就好。',
   'The device is not offline.',
   "The client tool isn't unavailable.",
   'The app works offline once the cache is warm.',
