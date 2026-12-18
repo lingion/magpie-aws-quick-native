@@ -52,6 +52,37 @@ test('the connector signature alone is recognised in reasoning text', () => {
   assert.ok(!hasFaultSignature('The device is offline.'), 'only Quick\'s own error text counts as a reasoning signature')
 })
 
+test('a signature quoted only to dismiss it is not a fault', () => {
+  // The model read the error correctly ("that does not mean the device is
+  // offline") and was restarted anyway, throwing its answer away; the user saw
+  // the request rerun over and over. A dismissed signature is not a fault.
+  const dismissed = [
+    '工具返回 has no connector id，但不代表设备离线。',
+    '刚才那批工具报 no connector id 是因为名字不对，设备是在线的。',
+    'The call said no connector id, but that does not mean the device is offline.',
+    'The Bash tool returned "no connector id"; that does not mean the computer is offline.',
+  ]
+  for (const s of dismissed) {
+    assert.ok(!isBridgeFault(s), `should not match: ${s}`)
+    assert.ok(!hasFaultSignature(s), `signature should be dismissed: ${s}`)
+  }
+})
+
+test('a genuine connector error is still a fault even next to a dismissed one', () => {
+  const genuine = [
+    '设备工具这一批调用返回了 has no connector id。上面前几批调用都成功了。',
+    '`Bash` 和 `Read` 都报没有 connector id，这个设备上没有注册这几个名字。',
+  ]
+  for (const s of genuine) assert.ok(isBridgeFault(s), `should match: ${s}`)
+})
+
+test('a claim negated in front of it ("那不代表设备离线") is not a claim', () => {
+  assert.ok(!isBridgeFault('工具没问题，那不代表设备离线。'))
+  assert.ok(!isBridgeFault('报错不等于设备断开，工具是在线的。'))
+  assert.ok(isBridgeFault('设备不在线，我无法执行命令。'))
+  assert.ok(isBridgeFault('The device is offline, so I cannot run commands.'))
+})
+
 async function* from(items, ret) {
   for (const o of items) yield o
   return ret
@@ -112,8 +143,32 @@ test('a turn that opens with an offline claim throws before any text is released
   assert.deepEqual(seen.map((o) => o.type), ['reasoning'], 'only reasoning was delivered')
 })
 
-test('Quick\'s connector error in the reasoning throws at once', async () => {
+test('Quick\'s connector error in the reasoning throws when the turn gives up without calling a tool', async () => {
   const gen = holdBridgeFault(from([reasoning('The calls failed: the device has no connector id for that tool.'), text('x')], 'end'))
+  await assert.rejects(drain(gen), BridgeFaultError)
+})
+
+test('a signature quoted in reasoning followed by a tool call is a recovery, not a fault', async () => {
+  // With the recovery note the model reads "no connector id", picks the right
+  // callable name and calls the tool. Restarting on that reasoning used to
+  // throw the recovering turn away and rerun the whole request.
+  const items = [reasoning('The call came back with "no connector id"; I will use the prefixed name.'), text('Reading it now.'), call('c1')]
+  const { out, ret } = await drain(holdBridgeFault(from(items, 'calls')))
+  assert.deepEqual(out, items)
+  assert.equal(ret, 'calls')
+})
+
+test('a signature quoted in reasoning and then a clean answer with no tool call is still a fault', async () => {
+  // No tool call proved the thread works; the model gave up after the error.
+  const gen = holdBridgeFault(from([reasoning('no connector id'), text('I could not finish this.')], 'end'))
+  await assert.rejects(drain(gen), BridgeFaultError)
+})
+
+test('a long answer after a signature in reasoning is still a fault when no tool call follows', async () => {
+  // A long answer used to be released once it passed headChars, so the model
+  // could give up after the error as long as its excuse was long enough.
+  const long = 'I could not complete this task because the tool was unavailable. '.repeat(20)
+  const gen = holdBridgeFault(from([reasoning('no connector id'), text(long)], 'end'))
   await assert.rejects(drain(gen), BridgeFaultError)
 })
 

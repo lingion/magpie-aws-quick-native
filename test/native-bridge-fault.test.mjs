@@ -144,12 +144,36 @@ test('Quick\'s connector error in the reasoning restarts the request before the 
     const p0 = await h.priming(0)
     await h.loadSkill(p0.ws, p0.tid)
     p0.ws.emit({ type: 'thinking_delta', thread_id: p0.tid, payload: { delta: 'All the calls came back with "has no connector id" for that tool name.' } })
+    // The model gave up after the error: the turn ends with no tool call.
+    p0.ws.emit({ type: 'message_complete', thread_id: p0.tid, payload: {} })
 
     const p1 = await h.priming(1)
     await h.loadSkill(p1.ws, p1.tid)
     h.say(p1.ws, p1.tid, '好了。')
     const res = await pending
     assert.equal((await res.json()).choices[0].message.content, '好了。')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('reasoning that quotes the connector error and then calls the right tool does not restart', { timeout: 30_000 }, async () => {
+  // With the recovery note, reading "no connector id" and picking the right
+  // callable name is the intended path; the gate must not throw it away.
+  const h = harness()
+  try {
+    const pending = h.bridge.handle(request('read the file'))
+    const p0 = await h.priming(0)
+    await h.loadSkill(p0.ws, p0.tid)
+    p0.ws.emit({ type: 'thinking_delta', thread_id: p0.tid, payload: { delta: 'The first call came back with "no connector id"; I will call the prefixed name instead.' } })
+    p0.ws.emit({ type: 'text_delta', thread_id: p0.tid, payload: { delta: 'Reading it now.' } })
+    p0.ws.emit({ type: 'tool_call', thread_id: p0.tid, payload: { tool_call_id: 'call_1', tool_name: h.wireName(), arguments: {} } })
+    const res = await pending
+    assert.ok(res)
+    const msg = (await res.json()).choices[0].message
+    assert.equal(msg.tool_calls?.length, 1, 'the recovered call reached the client')
+    assert.equal(FakeSocket.open.length, 1, 'no restart')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
