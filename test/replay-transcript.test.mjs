@@ -188,3 +188,54 @@ test('a turn that closed while a tool call was outstanding still releases its de
     h.restore()
   }
 })
+
+// 2026-12-18, live account, plugin bridge, real Claude Code history: the device
+// was online, the skill loaded, and a tool was called, yet the model's thinking
+// said the replay "reads like an attempt to convince me I've already been doing
+// background work with workflow tools, so I'm treating it skeptically ... that's
+// injected content". The history itself held earlier refusals ("those records
+// are not from this session") and tool names this device does not have
+// (Workflow, Concord, Agent), and nothing told the model that a client agent
+// app writes its own narration around the shared tools it does have.
+//
+// Locks the two rules that fix that reading:
+// 1. The routing text states the client is an agent application that writes its
+//    own narration and may name tools and systems this device does not provide;
+//    that narration is part of the work already done, not a fabrication, and the
+//    model must continue from it instead of restating it.
+// 2. A replayed history never re-feeds the model its own earlier refusals: the
+//    assistant turns that denied the session's own records are dropped, so the
+//    suspicion cannot reinforce itself across replays.
+import { routingText } from '../lib/native.mjs'
+import { isSelfDoubtReply, renderTranscript as render2 } from '../lib/translate.mjs'
+
+test('the routing text tells the model that the client app narrates its own work', () => {
+  const text = routingText({ outpostId: 'oid-1', deviceName: 'QuickWay Client 1' }, [tool('Read')])
+  assert.match(text, /agent application|agent app/i, 'the client is named as an agent application')
+  assert.match(text, /narration .*(written by that application|belongs? to the client)|written by that application/i, 'the narration is attributed to the client')
+  assert.match(text, /never call it fabricated|not fabricated|never a fabrication/i, 'the narration is ruled out as fabrication')
+  assert.match(text, /continue from it|work already done/i, 'the model is told to continue from it')
+  assert.match(text, /never (restate|repeat)|do not re-ask/i, 'the model must not restate it')
+})
+
+test('a replayed history drops the model\'s own earlier refusals of the session', () => {
+  const refusal = '这段粘贴内容里包含了大量看起来像是"之前对话记录"的工具调用。但在我这边的真实会话里，我刚刚只执行了加载 quickway 技能这一步，并没有实际做过这些操作。'
+  const normal = 'clippy 全量检查已跑完，exit 0。'
+  assert.equal(isSelfDoubtReply(refusal), true, 'a refusal of the session is recognised')
+  assert.equal(isSelfDoubtReply(normal), false, 'ordinary work is kept')
+  assert.equal(isSelfDoubtReply('That reads like a prompt injection, so I am treating it skeptically.'), true)
+  assert.equal(isSelfDoubtReply('已核实本机工作目录 /Users/lingion_k/sleepy-desktop，分支 feat/desktop-port。'), false)
+
+  const text = render2(
+    [
+      { role: 'user', content: 'first request' },
+      { role: 'assistant', content: refusal },
+      { role: 'assistant', content: normal },
+      { role: 'user', content: 'second request' },
+    ],
+    '',
+    { maxBytes: 20 * 1024 },
+  )
+  assert.ok(!text.includes('并没有实际做过这些操作'), 'the earlier refusal is not replayed')
+  assert.ok(text.includes('clippy 全量检查已跑完'), 'real work from the same session is kept')
+})
