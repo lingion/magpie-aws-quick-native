@@ -15,7 +15,9 @@
 //    identities on one session again.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
@@ -222,6 +224,40 @@ test('a slot stays held until its unregister settles', { timeout: 30_000 }, asyn
     }
   } finally {
     release()
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('a device registration that throws returns its slot to the lease table', { timeout: 30_000 }, async () => {
+  const slotDir = mkdtempSync(path.join(tmpdir(), 'awsq-slot-release-'))
+  let failNext = true
+  const puts = []
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.eventType === 'putOutpost') {
+      puts.push(body.eventBody.putOutpost)
+      if (failNext) {
+        failNext = false
+        throw new Error('network down during registration')
+      }
+    }
+    return { status: 200 }
+  }
+  const h = harness({
+    deviceId: 'slot-release-host-device-id',
+    identity: 'aws-quick-native|slot-release-account',
+    bridgeOpts: { slotDir, fetchImpl },
+  })
+  try {
+    const failed = await h.bridge.handle(request('read the file', [tool('Read')]))
+    assert.equal(failed, null, 'a failed setup falls back instead of opening a device')
+    const pending = h.bridge.handle(request('read the file', [tool('Read')]))
+    await h.serve(0)
+    await pending
+    assert.equal(puts.length, 2)
+    assert.equal(puts[1].name, 'QuickWay Client 1', 'the failed registration did not leak slot 0')
+  } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
   }
