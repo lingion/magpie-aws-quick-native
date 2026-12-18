@@ -234,9 +234,32 @@ test('the cooldown 429 states this account and its reset, with no claim about an
   }
 })
 
+test('a monthly exhaustion names the monthly allowance, not a session window', { timeout: 30_000 }, async () => {
+  // ~19958 min (the monthly reset on the 1st) used to be shown to the user as
+  // "(session window)" because the text never looked at which bucket bound it.
+  const resetsAt = new Date(Date.now() + 13 * 24 * 60 * 60_000).toISOString()
+  const h = harness({ quotaProbe: async () => ({ session: { exhausted: false }, monthly: { exhausted: true, resetsAt } }) })
+  try {
+    const first = h.bridge.handle(request('read the file'))
+    const { ws, tid } = await h.primed(0)
+    h.sayQuota(ws, tid)
+    assert.equal((await first).status, 429)
+
+    const res = await h.bridge.handle(request('read another file'))
+    assert.ok(res)
+    assert.equal(res.status, 429)
+    const data = await res.json()
+    assert.match(data.error.message, /resets in \d+h \d+m \(monthly allowance\)\./)
+    assert.doesNotMatch(data.error.message, /session window/)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
 test('text path: the cooldown 429 states this account and its reset, with no claim about another account', { timeout: 30_000 }, async () => {
   const identity = 'quota-wording-text-path'
-  seedQuotaWindowForTest(identity, { until: Date.now() + 200 * 60_000, probedAt: Date.now() })
+  seedQuotaWindowForTest(identity, { until: Date.now() + 200 * 60_000, probedAt: Date.now(), kind: 'session' })
   try {
     const res = await handleChatCompletions({
       body: { model: 'smart', stream: false, messages: [{ role: 'user', content: 'hello' }] },
