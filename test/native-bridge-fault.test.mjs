@@ -130,7 +130,10 @@ test('an offline claim at the head of a turn restarts the request on a fresh dev
     assert.equal(ids.length, 2)
     assert.notEqual(ids[0], ids[1], 'the restart registers a new outpost id')
     assert.ok(h.logs.some((l) => /bridge fault .*starting the request over on a fresh device \(1\/2\)/.test(l)))
-    assert.equal(h.bridge.deviceCount, 0, 'both devices are released')
+    // The first attempt's device is released when the request restarts; the
+    // restarted thread ended with its answer and stays resumable.
+    assert.equal(h.bridge.deviceCount, 1, 'only the abandoned attempt was released')
+    assert.ok(h.outpostIds().length === 2)
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
@@ -193,7 +196,7 @@ test('after two restarts the next answer is delivered as it comes, so a stubborn
     assert.equal(res.status, 200)
     assert.equal((await res.json()).choices[0].message.content, CLAIM)
     assert.equal(FakeSocket.open.length, 3, 'three attempts in all')
-    assert.equal(h.bridge.deviceCount, 0)
+    assert.equal(h.bridge.deviceCount, 1, 'the delivered thread keeps its device for its next request')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

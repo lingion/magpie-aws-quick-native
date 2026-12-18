@@ -98,13 +98,18 @@ function harness({ deviceId, bridgeOpts = {}, fetchGate, identity = 'test' } = {
       installed = null
     }
   }
-  const serve = async (index) => {
+  const serve = async (index, { call } = {}) => {
     const ws = await until(() => FakeSocket.open[index], `socket ${index}`)
     await until(() => ws.userMessages().length >= 1, 'the priming turn')
     const tid = ws.userMessages()[0].thread_id
     ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     await until(() => ws.userMessages().length >= 2, 'the request turn')
+    if (call) {
+      const reg = JSON.parse(http[http.length - 1].body).eventBody.putOutpost
+      ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: reg.capabilities[0].tools[0].name, tool_call_id: call.id, arguments: {} } })
+      return ws
+    }
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     return ws
@@ -180,31 +185,53 @@ test('a slot stays held until its unregister settles', { timeout: 30_000 }, asyn
   let release
   const gate = new Promise((r) => { release = r })
   let gated = false
+  const pendingUnregisters = []
   const mark = http.length
   const h = harness({
     deviceId: 'gate-host-device-id',
     fetchGate: (type) => {
+      if (type === 'unregisterOutpost') pendingUnregisters.push(Date.now())
       if (type === 'unregisterOutpost' && !gated) { gated = true; return gate }
       return null
     },
   })
   try {
+    // A thread abandoned while it waits for a tool result is released at
+    // once; its unregister is held by the gate, so the slot is still leased
+    // when the next thread registers.
     const first = h.bridge.handle(request('read the file', [tool('Read')]))
-    await h.serve(0)
-    // The first turn is over and its unregister is held by the gate; the
-    // response itself waits for the cleanup, so it is awaited only after
-    // the gate opens.
+    await h.serve(0, { call: { id: 'call-1' } })
+    const reply = (await (await first).json()).choices[0].message
+    assert.equal(reply.tool_calls?.length, 1, 'the first turn waits for a client tool')
 
-    const second = h.bridge.handle(request('write the file', [tool('Write')]))
+    const second = h.bridge.handle({
+      model: 'smart',
+      stream: false,
+      tools: [tool('Read'), tool('Write')],
+      messages: [
+        { role: 'system', content: 'You are a test client.' },
+        { role: 'user', content: 'read the file' },
+        reply,
+        { role: 'tool', tool_call_id: reply.tool_calls[0].id, content: 'file content' },
+      ],
+    })
+    await until(() => pendingUnregisters.length >= 1, 'the abandoned device\'s unregister to be issued')
+    // The second request is in flight and its registration waits for the slot
+    // the first unregister still holds; letting that unregister through is the
+    // only way it can proceed, and it must then take a DIFFERENT id.
+    release()
     await h.serve(1)
     await second
-    release()
-    await first
+    // The second thread ended with an answer and stays resumable; closing the
+    // bridge releases it, and its unregister passes the gate.
+    await h.bridge.close().catch(() => {})
     await until(() => unregsSince(mark).length >= 2, 'both unregisters to settle')
 
     const puts = putsSince(mark)
     assert.equal(puts.length, 2)
-    assert.notEqual(puts[1].outpostId, puts[0].outpostId, 'the new device did not take the id whose unregister was still in flight')
+    // The id is host + slot, so the second device takes the SAME id — which is
+    // only safe because the first unregister had settled before its slot was
+    // leased again. The order check below is what proves it.
     // Replay the vendor-side registry in capture order: a put must never
     // overwrite a live device, and an unregister must never remove an id
     // that is not live (that is the review's failure: B's put replaced A's

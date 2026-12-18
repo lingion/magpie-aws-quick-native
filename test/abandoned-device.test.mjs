@@ -132,7 +132,11 @@ test('a thread abandoned because the tool set changed releases its device at onc
     assert.ok(res, 'the second request was served by the bridge')
     assert.ok(h.logs.some((l) => l.includes('not resuming: tool names changed')), 'the thread was not resumed')
     assert.ok(h.unregistered().includes(h.registered()[0].id), 'the abandoned device was unregistered')
-    assert.equal(h.bridge.deviceCount, 0, 'no device is left open once both turns are over')
+    // The second thread's turn ended with its answer, and a finished thread
+    // stays resumable (its next request continues it instead of replaying the
+    // history); only the abandoned one was released.
+    assert.equal(h.bridge.deviceCount, 1, 'the abandoned device is gone, the finished thread keeps its own')
+    assert.deepEqual(h.unregistered(), [h.registered()[0].id], 'exactly one device was unregistered')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
@@ -158,9 +162,10 @@ test('a new thread never fails for capacity while an older thread is only waitin
     assert.ok(res, 'the fifth request was served by the bridge')
     assert.ok(!h.logs.some((l) => l.includes('too many threads')), 'no request was refused for capacity')
     assert.ok(h.unregistered().includes(h.registered()[0].id), 'the least recently used device was released')
-    // Three older threads still wait for tool results; the fifth one's turn is
-    // over, so its device is released as soon as the turn ended.
-    assert.equal(h.bridge.deviceCount, 3, 'only the threads still waiting for tool results hold a device')
+    // Three older threads still wait for tool results, and the fifth one's
+    // thread ended with an answer: a finished thread stays resumable, so it
+    // holds its own device (four in all).
+    assert.equal(h.bridge.deviceCount, 4, 'the finished thread keeps its device for its next request')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

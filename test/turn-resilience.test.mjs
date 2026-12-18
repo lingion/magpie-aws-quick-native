@@ -130,7 +130,8 @@ test('a finished turn reaches the client and releases its device even when the s
     assert.equal(res.status, 200, 'a completed turn is a success even when bookkeeping fails')
     const data = await res.json()
     assert.equal(data.choices[0].message.content, 'done', 'the turn text reached the client')
-    assert.equal(h.bridge.deviceCount, 0, 'the finished device was released')
+    // A finished thread stays resumable; the device is still accounted for.
+    assert.equal(h.bridge.deviceCount, 1, 'the finished thread keeps its device')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
@@ -148,7 +149,7 @@ test('a finished turn survives a log function that throws', { timeout: 30_000 },
     assert.equal(res.status, 200, 'logging can never fail a completed turn')
     const data = await res.json()
     assert.equal(data.choices[0].message.content, 'done')
-    assert.equal(h.bridge.deviceCount, 0, 'the finished device was released')
+    assert.equal(h.bridge.deviceCount, 1, 'the finished thread keeps its device')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
