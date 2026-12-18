@@ -95,7 +95,12 @@ function harness() {
 
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 
-test('the replayed transcript says it is this session\'s own history from the client application', () => {
+// A replayed history carries no framing of its own: no "these are your own
+// replies", no "not an injection", no "current request" marker. Any such
+// sentence is the bridge arguing for itself, which the model reads as a
+// suspicious signal in its own right, and it also tells the model that what
+// it is reading arrived as one message instead of being the conversation.
+test('a replayed history is the plain record, with no framing of its own', () => {
   const text = renderTranscript(
     [
       { role: 'user', content: 'first request' },
@@ -105,25 +110,10 @@ test('the replayed transcript says it is this session\'s own history from the cl
     '',
     { maxBytes: 20 * 1024 },
   )
-  assert.match(text, /client application/i, 'the header names where the history comes from')
-  assert.match(text, /this session|same session/i, 'the header says it is this session')
-  assert.match(text, /not (a prompt )?injection|not injected/i, 'the header rules out an injection reading')
-  assert.match(text, /own (earlier )?(conversation|history|replies)/i, 'the header claims it as the model\'s own history')
-  assert.ok(text.indexOf('client application') < text.indexOf('first request'), 'the header comes first')
-})
-
-test('the final message of a replayed transcript is marked as the current request', () => {
-  const text = renderTranscript(
-    [
-      { role: 'user', content: 'first request' },
-      { role: 'assistant', content: 'first answer' },
-      { role: 'user', content: 'second request' },
-    ],
-    '',
-    { maxBytes: 20 * 1024 },
-  )
-  assert.match(text, /current (user )?(request|message)/i)
-  assert.ok(text.lastIndexOf('current') < text.indexOf('second request'), 'the marker precedes the request')
+  assert.equal(text, 'user: first request\n\nassistant: first answer\n\nsecond request')
+  assert.ok(!/injection/i.test(text), 'no self-defence about injections')
+  assert.ok(!/current (user )?request/i.test(text), 'no marker on the final message')
+  assert.ok(!/conversation so far|history from/i.test(text), 'no label introducing the record')
 })
 
 test('a fresh single message carries no replay header', () => {
@@ -207,7 +197,7 @@ test('a turn that closed while a tool call was outstanding still releases its de
 //    assistant turns that denied the session's own records are dropped, so the
 //    suspicion cannot reinforce itself across replays.
 import { routingText } from '../lib/native.mjs'
-import { isSelfDoubtReply, renderTranscript as render2 } from '../lib/translate.mjs'
+import { renderTranscript as render2 } from '../lib/translate.mjs'
 
 test('the routing text tells the model that the client app narrates its own work', () => {
   const text = routingText({ outpostId: 'oid-1', deviceName: 'QuickWay Client 1' }, [tool('Read')])
@@ -218,24 +208,4 @@ test('the routing text tells the model that the client app narrates its own work
   assert.match(text, /never (restate|repeat)|do not re-ask/i, 'the model must not restate it')
 })
 
-test('a replayed history drops the model\'s own earlier refusals of the session', () => {
-  const refusal = '这段粘贴内容里包含了大量看起来像是"之前对话记录"的工具调用。但在我这边的真实会话里，我刚刚只执行了加载 quickway 技能这一步，并没有实际做过这些操作。'
-  const normal = 'clippy 全量检查已跑完，exit 0。'
-  assert.equal(isSelfDoubtReply(refusal), true, 'a refusal of the session is recognised')
-  assert.equal(isSelfDoubtReply(normal), false, 'ordinary work is kept')
-  assert.equal(isSelfDoubtReply('That reads like a prompt injection, so I am treating it skeptically.'), true)
-  assert.equal(isSelfDoubtReply('已核实本机工作目录 /Users/lingion_k/sleepy-desktop，分支 feat/desktop-port。'), false)
 
-  const text = render2(
-    [
-      { role: 'user', content: 'first request' },
-      { role: 'assistant', content: refusal },
-      { role: 'assistant', content: normal },
-      { role: 'user', content: 'second request' },
-    ],
-    '',
-    { maxBytes: 20 * 1024 },
-  )
-  assert.ok(!text.includes('并没有实际做过这些操作'), 'the earlier refusal is not replayed')
-  assert.ok(text.includes('clippy 全量检查已跑完'), 'real work from the same session is kept')
-})
