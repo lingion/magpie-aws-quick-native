@@ -19,16 +19,23 @@
 //   (all upstream magpie-aws-quick options are passed through unchanged)
 // Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
-import { createSessionStore as createOAuthStore, oauthDeviceId } from './lib/oauth.mjs'
+import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { importAccountTexts } from './lib/import.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
-// One bridge per account, kept at module level so its devices and threads
-// live across loader calls. Entries stay in memory on purpose: a device only
-// exists while this host runs, so a persisted entry could never be resumed.
+// One bridge per account, kept at module level so its devices live across
+// loader calls. The thread cache is persisted to disk (see the `sessions`
+// argument below): a Quick thread outlives the device it was opened on and
+// even the host process (verified live: unregister + re-register of the same
+// outpost, and the same thread_id bound to a completely different outpost id,
+// both continued the model's own history). Dropping the cache on every host
+// restart was what turned a mid-session turn into a full replay of the
+// transcript, and a replayed transcript is what the model called a forwarded
+// record rather than its own context.
 const nativeBridges = new Map()
 
 function nativeBridgeFor(outpost, opts, identity) {
@@ -39,7 +46,11 @@ function nativeBridgeFor(outpost, opts, identity) {
   if (!bridge) {
     bridge = createNativeBridge({
       backend: outpost,
-      sessions: createSessionStore({ ttlMs: SESSION_DEFAULTS.ttlMs, max: SESSION_DEFAULTS.max }),
+      sessions: createSessionStore({
+        ttlMs: SESSION_DEFAULTS.ttlMs,
+        max: SESSION_DEFAULTS.max,
+        file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
+      }),
       identity,
       getUser: async () => {
         try {
