@@ -147,8 +147,14 @@ test('no vendor-bound request names the gateway', { timeout: 30_000 }, async () 
   }
 })
 
-test('surface and appVersion on the wire are the upstream plugin\'s current values', async () => {
-  const want = upstreamIdentity()
+// The surface describes the machine the tools run on, so it follows the host
+// platform (surfaceFor) instead of the vendor's Windows default: announcing
+// Windows on a Mac made the client's own macOS history read as an environment
+// mismatch and the model refused the session (2026-12-18). The version number
+// still follows upstream, which is what the server checks.
+test('the wire carries the host surface and the upstream app version', async () => {
+  const { surfaceFor } = await import('../lib/native.mjs')
+  const want = { ...upstreamIdentity(), surface: surfaceFor(process.platform) }
   assert.ok(want.surface && want.appVersion, 'upstream constants were readable')
   const h = harness()
   try {
