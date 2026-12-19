@@ -85,18 +85,24 @@ test('a turn that never settles is bounded and the question still goes out', { t
     }, 'the registered tool name')
     assert.ok(wires, 'the device was registered with the client tools')
     // The first turn ends with its call, so its thread is stored and the next
-    // request resumes it. The old turn then keeps generating on its thread
-    // (reasoning only) while the client sends the results: the wait for it to
-    // settle produces no item, which is the shape that hung the host.
+    // request resumes it. The results then arrive while the old turn is still
+    // generating (it keeps producing events and never ends), which is the
+    // shape that hung the host.
     ws.emit({ type: 'tool_call', thread_id: ask.thread_id, payload: { tool_name: wires, tool_call_id: 'call_1', arguments: { file_path: 'f1.txt' } } })
-    ws.emit({ type: 'message_complete', thread_id: ask.thread_id, payload: { continuation_expected: true } })
-    // The first request ends (its thread is then stored) and the device is
-    // released; the thread is then resumed on a fresh device, which starts
-    // generating the old turn again (reasoning only) while the results arrive.
     const firstRes = await Promise.race([first, new Promise((r) => setTimeout(() => r(null), 5000))])
     if (firstRes) await firstRes.json().catch(() => {})
-    const pump = setInterval(() => ws.emit({ type: 'thinking_delta', thread_id: ask.thread_id, payload: { delta: '.' } }), 50)
     const started = Date.now()
+    // The shape that hung the host: while the wait for the old turn runs, the
+    // turn asks for one more call and then streams reasoning for as long as it
+    // likes. Every wait for the next event then ends with an event, the turn
+    // never ends, and a deadline checked only on a wait that came up empty
+    // never runs. The pump has to be live before the request is made: the
+    // wait for the old turn happens inside handle(), so a pump started after
+    // it never lands in the settling wait.
+    const pump = setInterval(() => {
+      ws.emit({ type: 'tool_call', thread_id: ask.thread_id, payload: { tool_name: wires, tool_call_id: `call_old_${Date.now()}`, arguments: {} } })
+      ws.emit({ type: 'thinking_delta', thread_id: ask.thread_id, payload: { delta: '.' } })
+    }, 5)
     const second = bridge.handle({
       model: 'smart',
       stream: false,
