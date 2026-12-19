@@ -12,7 +12,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import nodePath from 'node:path'
 import { handleChatCompletions, handleModels } from './lib/handler.mjs'
-import { createSessionStore as createThreadStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
+import { createSessionStore as createThreadStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleMessages } from './lib/anthropic.mjs'
 import { handleResponses } from './lib/responses.mjs'
@@ -96,16 +96,20 @@ createServer(async (req, res) => {
         } catch {}
       }
       const chat = async (b, o = {}) => {
-        // Same conversation id the production wrapper reads: Claude Code
-        // sends none in a header, only metadata.user_id in the body.
-        if (!b.sessionKey) {
-          const meta = body?.metadata
-          let sk = req.headers['x-session-id'] || ''
-          if (!sk && typeof meta?.user_id === 'string' && meta.user_id.startsWith('{')) {
-            try { sk = JSON.parse(meta.user_id).session_id || '' } catch {}
-          }
-          if (sk) b = { ...b, sessionKey: String(sk) }
+        // Same conversation id the production wrapper reads (index.mjs,
+        // sessionKeyOf): every id header the gateway recognises, then Claude
+        // Code's metadata.user_id. A header-only lookup here made every request
+        // a new thread, so a resumed session replayed its history each turn.
+        let sk = ''
+        for (const name of SESSION_HEADERS) {
+          const v = req.headers[name]
+          if (typeof v === 'string' && v.trim()) { sk = v.trim(); break }
         }
+        // The raw request body, not the translated Chat Completions body: the
+        // Anthropic-to-chat translation does not carry metadata over, and
+        // Claude Code puts its session id there (metadata.user_id).
+        if (!sk) sk = sessionKeyFromBody(body)
+        if (sk) b = { ...b, sessionKey: String(sk) }
         const args = {
           body: b,
           outpostMgr: { ensure: () => backend.ensure() },

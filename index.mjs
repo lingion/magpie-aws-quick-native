@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
+import { createSessionStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -120,27 +120,8 @@ function headerOf(input, init, name) {
 // reminder blocks when a session is resumed), and a replay of that history is
 // what the model reads as a forwarded record; the id identifies the thread
 // instead (see the fallback in lib/native.mjs).
-const SESSION_HEADERS = ['x-magpie-session', 'session_id', 'x-session-id', 'x-session-affinity', 'x-client-request-id', 'x-thread-id', 'x-conversation-id', 'x-claude-code-session-id', 'x-codex-session-id']
-// Claude Code also puts its session id in metadata.user_id as a JSON string
-// ({device_id, session_id, cc_entrypoint}), which survives gateways that drop
-// the header.
-function sessionKeyFromBody(body) {
-  const meta = body?.metadata
-  if (!meta || typeof meta !== 'object') return ''
-  const raw = meta.user_id ?? meta.userId
-  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
-    try {
-      const j = JSON.parse(raw)
-      for (const k of ['session_id', 'sessionId']) {
-        if (typeof j?.[k] === 'string' && j[k].trim()) return j[k].trim()
-      }
-    } catch { /* not JSON */ }
-  }
-  for (const k of ['session_id', 'sessionId', 'conversation_id', 'thread_id']) {
-    if (typeof meta[k] === 'string' && meta[k].trim()) return meta[k].trim()
-  }
-  return ''
-}
+// The conversation id headers and body lookup live in lib/sessions.mjs: the
+// gateway wrapper and the isolated test proxy must read them identically.
 function sessionKeyOf(input, init, body) {
   for (const name of SESSION_HEADERS) {
     const v = headerOf(input, init, name)

@@ -181,14 +181,16 @@ test('a restarted host with the same device_id reuses its device ids', { timeout
   }
 })
 
-test('a slot stays held until its unregister settles', { timeout: 30_000 }, async () => {
+test('a slot stays held until its unregister settles, so the next device takes a different id', { timeout: 30_000 }, async () => {
   let release
   const gate = new Promise((r) => { release = r })
   let gated = false
   const pendingUnregisters = []
   const mark = http.length
+  const slotDir = mkdtempSync(path.join(tmpdir(), 'awsq-slot-gate-'))
   const h = harness({
     deviceId: 'gate-host-device-id',
+    bridgeOpts: { slotDir },
     fetchGate: (type) => {
       if (type === 'unregisterOutpost') pendingUnregisters.push(Date.now())
       if (type === 'unregisterOutpost' && !gated) { gated = true; return gate }
@@ -196,43 +198,34 @@ test('a slot stays held until its unregister settles', { timeout: 30_000 }, asyn
     },
   })
   try {
-    // A thread abandoned while it waits for a tool result is released at
-    // once; its unregister is held by the gate, so the slot is still leased
-    // when the next thread registers.
+    // A first bridge registers on slot 0 and answers; its unregister is held
+    // by the gate, so slot 0 is still leased in the shared table when a second
+    // bridge on the same account and slot directory registers. The second
+    // registration must take a different slot: the id is host + slot, so
+    // taking slot 0 before the unregister settles would put a device over the
+    // one that unregister is still removing.
     const first = h.bridge.handle(request('read the file', [tool('Read')]))
-    await h.serve(0, { call: { id: 'call-1' } })
-    const reply = (await (await first).json()).choices[0].message
-    assert.equal(reply.tool_calls?.length, 1, 'the first turn waits for a client tool')
-
-    const second = h.bridge.handle({
-      model: 'smart',
-      stream: false,
-      tools: [tool('Read'), tool('Write')],
-      messages: [
-        { role: 'system', content: 'You are a test client.' },
-        { role: 'user', content: 'read the file' },
-        reply,
-        { role: 'tool', tool_call_id: reply.tool_calls[0].id, content: 'file content' },
-      ],
-    })
-    await until(() => pendingUnregisters.length >= 1, 'the abandoned device\'s unregister to be issued')
-    // The second request is in flight and its registration waits for the slot
-    // the first unregister still holds; letting that unregister through is the
-    // only way it can proceed, and it must then take a DIFFERENT id.
-    release()
-    await h.serve(1)
-    await second
-    // The second thread ended with an answer and stays resumable; closing the
-    // bridge releases it, and its unregister passes the gate.
-    await h.bridge.close().catch(() => {})
-    await until(() => unregsSince(mark).length >= 2, 'both unregisters to settle')
+    await h.serve(0)
+    await first
+    h.bridge.close().catch(() => {})
+    await until(() => pendingUnregisters.length >= 1, 'the closing device\'s unregister to be issued')
+    const h2 = harness({ deviceId: 'gate-host-device-id', bridgeOpts: { slotDir } })
+    try {
+      const second = h2.bridge.handle(request('read the file', [tool('Read')]))
+      await h2.serve(0)
+      await second
+      await h2.bridge.close().catch(() => {})
+      release()
+      await until(() => unregsSince(mark).length >= 2, 'both unregisters to settle')
+    } finally {
+      release()
+      await h2.bridge.close().catch(() => {})
+    }
 
     const puts = putsSince(mark)
     assert.equal(puts.length, 2)
-    // The id is host + slot, so the second device takes the SAME id — which is
-    // only safe because the first unregister had settled before its slot was
-    // leased again. The order check below is what proves it.
-    // Replay the vendor-side registry in capture order: a put must never
+    // The second device took a different slot while the first unregister was
+    // still held. Replay the vendor-side registry in capture order: a put must never
     // overwrite a live device, and an unregister must never remove an id
     // that is not live (that is the review's failure: B's put replaced A's
     // tools, then an unregister removed a device another thread still used).
