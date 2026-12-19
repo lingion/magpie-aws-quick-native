@@ -119,7 +119,7 @@ test('a turn that never settles is bounded and the question still goes out', { t
     await until(() => ws.of('user_message').find((m) => String(m.text).startsWith('what text is in f1.txt')), 'the question turn', 15_000)
     clearInterval(pump)
     assert.ok(Date.now() - started < 15_000, 'the wait ended at the deadline, not never')
-    assert.ok(logs.some((l) => /settling the previous turn ended with/.test(l)), 'the settling timeout is logged')
+    assert.ok(logs.some((l) => /settling the previous turn (did not finish in|ended with)/.test(l)), 'the settling timeout is logged')
     // The old turn is stopped on the server: left generating, it keeps
     // producing events after the new question goes out on the same thread,
     // and every later request finds the thread busy again.
