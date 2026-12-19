@@ -66,6 +66,11 @@ class FakeSocket {
 
 // Every written turn costs this much: the replay measures what it has spent
 // and stops writing the oldest of what is left when the rest cannot fit.
+// The priming turn costs the same as a written turn: it is the only turn
+// whose cost is known before any history goes in, so a priming turn answered
+// in the same tick would plan the whole history and nothing would ever be
+// dropped (the test then proved nothing, and on a machine where the first
+// answer lands in the same millisecond it failed).
 const TURN_MS = 40
 const HISTORY = 30
 
@@ -83,14 +88,15 @@ test('a replay cut by its budget keeps the newest turns, not the oldest', { time
     log: (l) => logs.push(l),
   })
   // Each written turn is answered after a fixed delay, which is what the
-  // budget measures. The first answer (the priming turn) is answered at once.
+  // budget measures, and the priming turn takes the same delay: a replay
+  // planned against a zero-cost priming turn would fit the whole history.
   const answerLater = (ws) => {
     const answered = new Set()
     const timer = setInterval(() => {
       for (const p of ws.userMessages()) {
         if (answered.has(p.message_id)) continue
         answered.add(p.message_id)
-        const delay = answered.size === 1 ? 0 : TURN_MS
+        const delay = TURN_MS
         setTimeout(() => {
           ws.emit({ type: 'thinking_delta', thread_id: p.thread_id, payload: { delta: 'calling load_skill for quickway' } })
           ws.emit({ type: 'message_complete', thread_id: p.thread_id, payload: {} })
