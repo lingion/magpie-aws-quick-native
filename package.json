@@ -1,6 +1,6 @@
 {
   "name": "magpie-aws-quick-native",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Standalone magpie plugin for Amazon Quick browser-login sessions: provider, accounts, usage and native client-tool calls in one package (includes code from magpie-aws-quick 0.1.21, MIT)",
   "type": "module",
   "main": "./index.mjs",
