@@ -88,10 +88,24 @@ createServer(async (req, res) => {
       if (process.env.DUMP_DIR) {
         try {
           fs.mkdirSync(process.env.DUMP_DIR, { recursive: true })
-          fs.writeFileSync(nodePath.join(process.env.DUMP_DIR, `req-${Date.now()}-${crypto.randomUUID().slice(0, 6)}.json`), JSON.stringify(body, null, 1))
+          // The path and every header decide whether a session id reaches the
+          // plugin at all: a client on /v1/messages stamps it in metadata, not
+          // in a header, and only the raw request shows which one it used.
+          const meta = { at: new Date().toISOString(), path: url.pathname, headers: req.headers }
+          fs.writeFileSync(nodePath.join(process.env.DUMP_DIR, `req-${Date.now()}-${crypto.randomUUID().slice(0, 6)}.json`), JSON.stringify({ meta, body }, null, 1))
         } catch {}
       }
       const chat = async (b, o = {}) => {
+        // Same conversation id the production wrapper reads: Claude Code
+        // sends none in a header, only metadata.user_id in the body.
+        if (!b.sessionKey) {
+          const meta = body?.metadata
+          let sk = req.headers['x-session-id'] || ''
+          if (!sk && typeof meta?.user_id === 'string' && meta.user_id.startsWith('{')) {
+            try { sk = JSON.parse(meta.user_id).session_id || '' } catch {}
+          }
+          if (sk) b = { ...b, sessionKey: String(sk) }
+        }
         const args = {
           body: b,
           outpostMgr: { ensure: () => backend.ensure() },

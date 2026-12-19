@@ -107,8 +107,11 @@ test('leaves a block that is not at the head of the message alone', () => {
   assert.equal(lifted, '')
 })
 
-test('leaves later user messages and the rest of the conversation untouched', () => {
-  const later = { role: 'user', content: `${CODEX_ENVIRONMENT}\n后面这条消息里的环境块不动` }
+test('lifts a block from the request and leaves the turns between it and the first alone', () => {
+  // The request carries the client's block at its head as well: the gateway
+  // stamps the environment block on the message it forwards, not only on the
+  // first one, and a block left there makes the model answer the block.
+  const later = { role: 'user', content: `${CODEX_ENVIRONMENT}\n后面这条消息里的环境块` }
   const { convo, lifted } = liftClientContext([
     { role: 'user', content: `${CODEX_INSTRUCTIONS}\n第一条请求` },
     { role: 'assistant', content: '好的' },
@@ -117,7 +120,7 @@ test('leaves later user messages and the rest of the conversation untouched', ()
 
   assert.equal(convo.length, 3)
   assert.equal(convo[0].content, '第一条请求')
-  assert.equal(convo[2], later)
+  assert.equal(convo[2].content, '后面这条消息里的环境块')
   assert.ok(!lifted.includes('后面这条消息'))
 })
 
@@ -126,6 +129,53 @@ test('returns the same messages when there is nothing to lift', () => {
   const { convo, lifted } = liftClientContext(messages)
 
   assert.deepEqual(convo, messages)
+  assert.equal(lifted, '')
+})
+
+test('takes a reminder off the request of every turn, not only the first message', () => {
+  // Claude Code opens each turn with a fresh <system-reminder> (hooks, task
+  // notices, the instruction file again) and puts the user's request after
+  // it. Lifting only the first message left that reminder as the text of the
+  // request, and the model answered the reminder instead of the question
+  // (live 2026-12-19: a two-turn session on a second account answered the
+  // Concord reminder; the user's question was the last part of the message).
+  const reminder = '<system-reminder>\nThe user edited the file NOTES.md.\n</system-reminder>'
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: 'write the line' },
+    { role: 'assistant', content: 'written' },
+    { role: 'user', content: `${reminder}\ntell me the line from memory` },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['write the line', 'written', 'tell me the line from memory'])
+  assert.ok(lifted.includes('The user edited the file NOTES.md.'), 'the reminder text is lifted')
+})
+
+test('keeps the user request as the request when the reminder follows it in the same message', () => {
+  const reminder = '<system-reminder>\nA task notice from the client.\n</system-reminder>'
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: `写一个 3D 贪吃蛇${reminder}` },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['写一个 3D 贪吃蛇'])
+  assert.ok(lifted.includes('A task notice from the client.'))
+})
+
+test('leaves a user message in the middle of the conversation alone even when it opens with a reminder', () => {
+  // Only the request (the last user message) and the first message carry the
+  // client's own context. An older turn that happens to hold a reminder is
+  // part of what the model already answered; rewriting it would change the
+  // history the thread holds.
+  const reminder = '<system-reminder>\nAn old notice.\n</system-reminder>'
+  const middle = { role: 'user', content: `${reminder}\n中间这一句不改` }
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: '第一条' },
+    { role: 'assistant', content: '好的' },
+    middle,
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: '最后一条' },
+  ])
+
+  assert.equal(convo[2], middle)
   assert.equal(lifted, '')
 })
 

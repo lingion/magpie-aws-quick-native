@@ -189,6 +189,35 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
         if (process.env.AWS_QUICK_NATIVE_DEBUG === '1') {
           log(`[native] request: messages=${body.messages.length} tools=${Array.isArray(body.tools) ? body.tools.length : 0} sessionKey=${sessionKey ? sessionKey.slice(0, 8) : '-'}`)
         }
+        // Which header carried the conversation id, or that none did: a client
+        // that sends it on one request and not the next makes the thread
+        // store's session-keyed entry useless, and the next request replays.
+        // Only when asked for: the log's one-line-per-request contract is what
+        // the tests and the operator read (AWS_QUICK_NATIVE_DEBUG=1).
+        if (process.env.AWS_QUICK_NATIVE_DEBUG === '1') {
+          const sidFrom = sessionKey
+            ? (SESSION_HEADERS.find((n) => { const v = headerOf(input, init, n); return typeof v === 'string' && v.trim() }) ?? 'metadata.user_id')
+            : 'none'
+          log(`[native] session key: ${sessionKey ? `${sidFrom}=${sessionKey.slice(0, 8)}` : 'none (no id header, no metadata.user_id)'}`)
+          if (!sessionKey) {
+            // Every header, once, so the id's absence can be traced to the
+            // client or to a proxy in between.
+            const names = (() => { try { return [...new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).keys()] } catch { return [] } })()
+            log(`[native] session key: headers seen: ${names.join(',') || '(none)'}`)
+          }
+        }
+        // A body dump for live troubleshooting: the host's log only carries
+        // summaries, and the model's answer to a resume can only be explained
+        // by the exact messages that arrived.
+        if (process.env.AWS_QUICK_DUMP_DIR) {
+          try {
+            const fs = await import('node:fs')
+            const path = await import('node:path')
+            const n = (globalThis.__aqDumpN = (globalThis.__aqDumpN ?? 0) + 1)
+            fs.mkdirSync(process.env.AWS_QUICK_DUMP_DIR, { recursive: true })
+            fs.writeFileSync(path.join(process.env.AWS_QUICK_DUMP_DIR, `${String(n).padStart(3, '0')}.json`), JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
+          } catch { /* dump only */ }
+        }
         // The bridge may replay a conversation it could not resume (its device
         // mid turn, gone, rebinding failed). That replay is what the model
         // reads as a pasted record, so a replay that fails before answering
