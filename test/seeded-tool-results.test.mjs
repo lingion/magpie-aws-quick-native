@@ -140,3 +140,60 @@ test('a replayed tool call is closed with the result the client recorded for it'
     h.restore()
   }
 })
+
+test('a replayed call gets the result of the call that asked the same thing, even when the client recorded the results out of order', { timeout: 60_000 }, async () => {
+  const h = harness()
+  try {
+    const tools = [tool('mcp__concord__update_work'), tool('mcp__concord__start_work'), tool('Bash')]
+    // The history another model left, the way the client recorded it: the
+    // result of the update came back before start_work's. Two different tools,
+    // so a lookup by name alone found no result for update and handed it
+    // start_work's ("bare ok" for a call whose real result was an update).
+    const history = [
+      { role: 'user', content: 'start the work and list the directory' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'call_a', type: 'function', function: { name: 'mcp__concord__start_work', arguments: '{"task":"port the desktop app","files":["src/main.ts"]}' } },
+        { id: 'call_b', type: 'function', function: { name: 'mcp__concord__update_work', arguments: '{"status":"in_progress","note":"ported the window"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_b', content: 'work updated; status in_progress' },
+      { role: 'tool', tool_call_id: 'call_a', content: 'agent registered; claimed src/main.ts' },
+      { role: 'assistant', content: 'both tasks are registered' },
+      { role: 'user', content: 'Which file did the first call claim? Answer with the path only.' },
+    ]
+    const pending = h.bridge.handle({ model: 'smart', stream: false, tools, messages: history }, { sessionKey: 'sess-order' })
+    const ws = await until(() => FakeSocket.open[0], 'socket')
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await until(() => ws.userMessages().find((m) => String(m.text).includes('start the work and list')), 'the written history turn')
+    const reg = h.calls.find((c) => c.body?.eventType === 'putOutpost')?.body?.eventBody?.putOutpost
+    const wire = (re) => (reg.capabilities[0].tools.find((t) => re.test(t.name)) ?? reg.capabilities[0].tools[0]).name
+    // The model answers the written turn by making both calls, in the order
+    // it chose.
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: wire(/update_wor/), tool_call_id: 'm1', arguments: { status: 'in_progress', note: 'ported the window' } } })
+    const first = await until(() => ws.results()[0], 'the first replayed result')
+    assert.equal(first.result.content[0].text, 'work updated; status in_progress')
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: wire(/start_work/), tool_call_id: 'm2', arguments: { task: 'port the desktop app', files: ['src/main.ts'] } } })
+    const second = await until(() => ws.results()[1], 'the second replayed result')
+    assert.equal(second.result.content[0].text, 'agent registered; claimed src/main.ts')
+    await new Promise((r) => setTimeout(r, 50))
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await new Promise((r) => setTimeout(r, 100))
+    let ask
+    for (let i = 0; i < 8 && !ask; i++) {
+      ask = ws.userMessages().find((m) => String(m.text).includes('Which file did the first call'))
+      if (ask) break
+      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.ok(ask, 'the request turn arrived')
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: "src/main.ts" } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const res = await pending
+    assert.equal(res.status, 200, `status ${res.status}: ${h.logs.slice(-6).join(' | ')}`)
+    assert.equal((await res.json()).choices[0].message.content, "src/main.ts")
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
