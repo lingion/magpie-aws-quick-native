@@ -50,6 +50,7 @@ class FakeSocket {
     if (evt.type === 'session_connect') setImmediate(() => this.emit({ type: 'session_established' }))
   }
   close() { this.readyState = 3 }
+  stop(threadId) { (this.stops ??= []).push(threadId) }
   emit(evt) { this.onmessage?.({ data: frame(evt) }) }
   of(type) { return this.frames.filter((f) => f.type === type).map((f) => f.payload) }
 }
@@ -119,6 +120,11 @@ test('a turn that never settles is bounded and the question still goes out', { t
     clearInterval(pump)
     assert.ok(Date.now() - started < 15_000, 'the wait ended at the deadline, not never')
     assert.ok(logs.some((l) => /settling the previous turn ended with/.test(l)), 'the settling timeout is logged')
+    // The old turn is stopped on the server: left generating, it keeps
+    // producing events after the new question goes out on the same thread,
+    // and every later request finds the thread busy again.
+    const stops = ws.of('stop_generation').filter((p) => p.thread_id === ask.thread_id)
+    assert.equal(stops.length, 1, 'the turn that did not settle is stopped on its own thread')
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'H1-111' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const res = await second
