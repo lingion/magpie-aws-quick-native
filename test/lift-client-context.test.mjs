@@ -132,6 +132,77 @@ test('returns the same messages when there is nothing to lift', () => {
   assert.equal(lifted, '')
 })
 
+// Claude Code expands a slash command or a skill into the request: a
+// <command-message>/<command-name>/<skill-format> part, then the skill's whole
+// reference text as the next part (live capture 2026-12-20, 17.8 KB). Left in
+// the turn, the model answered the skill template as if it were the request
+// ("asked what a file held, it reported on the workflow-authoring skill").
+const PAIR = '<command-message>workflow-authoring</command-message>\n<command-name>workflow-authoring</command-name>\n<skill-format>true</skill-format>\n'
+const SKILL = '# Workflow authoring reference\n\nA workflow structures work across many agents — to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives and adversarial checks before committing), or to take on scale one context cannot hold.\n\nWhen you do call it, the right move is often hybrid: scout inline first.'
+const REMINDER = '<system-reminder>\nCodebase and user instructions are shown below.\n</system-reminder>'
+
+test('lifts a skill expansion and its reference from the request, keeping the question', () => {
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: [
+      { type: 'text', text: REMINDER },
+      { type: 'text', text: 'What text is in f1.txt? Answer with the text only.\n' },
+      { type: 'text', text: PAIR },
+      { type: 'text', text: SKILL },
+    ] },
+  ])
+
+  assert.deepEqual(convo[0].content, [{ type: 'text', text: 'What text is in f1.txt? Answer with the text only.\n' }])
+  assert.ok(lifted.includes('Workflow authoring reference'), 'the skill reference is lifted')
+  assert.ok(lifted.includes('<command-name>workflow-authoring</command-name>'), 'the pair is lifted with it')
+  assert.ok(!convo.some((m) => JSON.stringify(m.content).includes('Workflow authoring')), 'no skill text is left in the turn')
+})
+
+test('lifts a skill expansion from an earlier turn as well', () => {
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: [
+      { type: 'text', text: 'Create f1.txt with the text ONE-111.\n' },
+      { type: 'text', text: PAIR },
+      { type: 'text', text: SKILL },
+    ] },
+    { role: 'assistant', content: '/private/tmp/x/f1.txt' },
+    { role: 'user', content: 'What text is in f1.txt?' },
+  ])
+
+  assert.deepEqual(convo[0].content, [{ type: 'text', text: 'Create f1.txt with the text ONE-111.\n' }])
+  assert.ok(lifted.includes('Workflow authoring reference'))
+})
+
+test('lifts a skill expansion the gateway joined onto the request after the words', () => {
+  const joined = `Create f1.txt with the text ONE-111.\n${PAIR}${SKILL}`
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: `${REMINDER}${joined}` },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['Create f1.txt with the text ONE-111.'])
+  assert.ok(lifted.includes('Workflow authoring reference'))
+  assert.ok(lifted.includes('Codebase and user instructions'), 'the reminder is lifted too')
+})
+
+test('keeps a client block that follows a joined skill expansion', () => {
+  const joined = `What text is in f1.txt?${PAIR}${SKILL}\n${REMINDER}`
+  const { convo, lifted } = liftClientContext([{ role: 'user', content: joined }])
+
+  assert.deepEqual(convo.map((m) => m.content), ['What text is in f1.txt?'])
+  assert.ok(lifted.includes('Workflow authoring reference'))
+  assert.ok(lifted.includes('Codebase and user instructions'))
+})
+
+test('leaves a skill expansion quoted in the middle of a user sentence alone', () => {
+  // The client sends an expansion as its own part or at the head of the
+  // message. A pair in the middle of a sentence is the user's own words about
+  // one, and taking it out would rewrite what the user wrote.
+  const text = `I saw ${PAIR} in a log. What is it?`
+  const { convo, lifted } = liftClientContext([{ role: 'user', content: text }])
+
+  assert.deepEqual(convo.map((m) => m.content), [text])
+  assert.equal(lifted, '')
+})
+
 test('takes a reminder off the request of every turn, not only the first message', () => {
   // Claude Code opens each turn with a fresh <system-reminder> (hooks, task
   // notices, the instruction file again) and puts the user's request after
