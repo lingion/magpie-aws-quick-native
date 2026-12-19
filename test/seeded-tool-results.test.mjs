@@ -1,0 +1,142 @@
+// A history written into a new thread keeps what really happened.
+//
+// The conversation is replayed as turns of the thread (seedHistory). A turn
+// that ran tools is written as the calls it made, and each call is closed with
+// the result the client recorded for it. Before, every call was closed with
+// the word "ok" and the recorded results were written into the turn text as a
+// "[tool result]" block; a live session moved from another model to aws-quick
+// answered the next request by restating that block ("the first write
+// confirmed success; the other two returned the terse ok seen earlier for this
+// session") instead of using the results as what its own calls returned.
+//
+// Locks: a seeded call gets the matching recorded result, the assistant's own
+// text is never written as a user turn, and the request turn carries only the
+// newest user message.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createNativeBridge } from '../lib/native.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
+
+const tick = () => new Promise((r) => { const t = setTimeout(r, 1); t.ref?.() })
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    const v = fn()
+    if (v) return v
+    await tick()
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+function frame(evt) {
+  const body = Buffer.from(JSON.stringify({ payload: Buffer.from(JSON.stringify(evt), 'utf8').toString('base64') }), 'utf8')
+  const header = (name, value) => {
+    const n = Buffer.from(name)
+    const v = Buffer.from(value)
+    return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7, v.length >> 8, v.length & 255]), v])
+  }
+  const headers = Buffer.concat([header(':event-type', 'rawOutputEvent'), header(':message-type', 'event')])
+  const prelude = Buffer.alloc(12)
+  prelude.writeUInt32BE(12 + headers.length + body.length + 4, 0)
+  prelude.writeUInt32BE(headers.length, 4)
+  return Buffer.concat([prelude, headers, body, Buffer.alloc(4)])
+}
+
+class FakeSocket {
+  static open = []
+  constructor(url) {
+    this.url = url
+    this.readyState = 1
+    this.frames = []
+    FakeSocket.open.push(this)
+    setImmediate(() => this.onopen?.())
+  }
+  send(data) {
+    const outer = JSON.parse(Buffer.from(data).toString('utf8'))
+    const evt = JSON.parse(Buffer.from(outer.payload.payload, 'base64').toString('utf8'))
+    this.frames.push(evt)
+    if (evt.type === 'session_connect') setImmediate(() => this.emit({ type: 'session_established' }))
+  }
+  close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
+  emit(evt) { this.onmessage?.({ data: frame(evt) }) }
+  userMessages() { return this.frames.filter((f) => f.type === 'user_message').map((f) => f.payload) }
+  results() { return this.frames.filter((f) => f.type === 'tool_result').map((f) => f.payload) }
+}
+
+function harness() {
+  FakeSocket.open = []
+  const calls = []
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  globalThis.fetch = async (url, init) => { calls.push({ url, body: init?.body ? JSON.parse(init.body) : null }); return { status: 200 } }
+  globalThis.WebSocket = FakeSocket
+  const logs = []
+  const bridge = createNativeBridge({
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    sessions: createSessionStore(),
+    identity: 'test',
+    log: (l) => logs.push(l),
+  })
+  const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
+  return { bridge, logs, restore, calls }
+}
+
+const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
+
+test('a replayed tool call is closed with the result the client recorded for it', { timeout: 60_000 }, async () => {
+  const h = harness()
+  try {
+    const tools = [tool('Write'), tool('Read')]
+    // The history another model left: a user turn, its answer that made two
+    // writes with their results, the answer's own text, and the new request.
+    const history = [
+      { role: 'user', content: 'create the three files with the Write tool' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'call_a', type: 'function', function: { name: 'Write', arguments: '{"file_path":"notes/alpha.txt","content":"ALPHA-7731"}' } },
+        { id: 'call_b', type: 'function', function: { name: 'Write', arguments: '{"file_path":"notes/beta.txt","content":"BETA-4410"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_a', content: 'File created successfully at: notes/alpha.txt' },
+      { role: 'tool', tool_call_id: 'call_b', content: 'File created successfully at: notes/beta.txt' },
+      { role: 'assistant', content: 'notes/alpha.txt notes/beta.txt notes/gamma.txt' },
+      { role: 'user', content: 'What token did you write into alpha.txt? Answer with the token only.' },
+    ]
+    const pending = h.bridge.handle({ model: 'smart', stream: false, tools, messages: history }, { sessionKey: 'sess-seed' })
+    const ws = await until(() => FakeSocket.open[0], 'socket')
+    // Priming turn.
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    // The history is written as the user's own turns only; the model answers
+    // each one itself. Nothing the model said or called is written as a user
+    // turn: that is what a session read as "pasted tool-call text".
+    const written = await until(() => ws.userMessages().find((m) => String(m.text).includes('create the three files')), 'the written history turn')
+    assert.ok(!written.text.includes('File created successfully'), 'the recorded results are not written into the turn text')
+    assert.ok(!written.text.includes('notes/alpha.txt notes/beta.txt notes/gamma.txt'), 'the earlier answer is not written as a user turn')
+    const reg = h.calls.find((c) => c.body?.eventType === 'putOutpost')?.body?.eventBody?.putOutpost
+    const wire = reg.capabilities[0].tools.find((t) => /Write/.test(t.name)).name
+    // The model answers the written turn with the same calls; each is closed
+    // with the result the client recorded for that tool.
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: wire, tool_call_id: 'm1', arguments: { file_path: 'notes/alpha.txt', content: 'ALPHA-7731' } } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const result = await until(() => ws.results()[0], 'the result of the replayed call')
+    assert.equal(result.result.content[0].text, 'File created successfully at: notes/alpha.txt')
+    let ask
+    for (let i = 0; i < 8 && !ask; i++) {
+      ask = ws.userMessages().find((m) => String(m.text).includes('What token did you write'))
+      if (ask) break
+      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.ok(ask, 'the request turn arrived')
+    assert.equal(ask.text.trim().startsWith('What token did you write into alpha.txt?'), true, 'the request turn carries the newest message')
+    assert.ok(!ws.userMessages().some((m) => String(m.text).includes('[called tool')), 'no call record is written as a user turn')
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'ALPHA-7731' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const res = await pending
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).choices[0].message.content, 'ALPHA-7731')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
