@@ -160,13 +160,15 @@ test('keeps the user request as the request when the reminder follows it in the 
   assert.ok(lifted.includes('A task notice from the client.'))
 })
 
-test('leaves a user message in the middle of the conversation alone even when it opens with a reminder', () => {
-  // Only the request (the last user message) and the first message carry the
-  // client's own context. An older turn that happens to hold a reminder is
-  // part of what the model already answered; rewriting it would change the
-  // history the thread holds.
+test('takes reminders off every user message, so no turn in the history reads as a notice', () => {
+  // Claude Code stamps a reminder on every user message it sends (hooks,
+  // notices, the instruction file). A session that came from another model
+  // carries them all: left in the history, a turn reads as a notice, and a
+  // model continuing the conversation answers the notice instead of the work
+  // (live 2026-12-19: a session started on another model, continued on
+  // aws-quick, answered the Concord notice instead of the question).
   const reminder = '<system-reminder>\nAn old notice.\n</system-reminder>'
-  const middle = { role: 'user', content: `${reminder}\n中间这一句不改` }
+  const middle = { role: 'user', content: `${reminder}\n中间这一句` }
   const { convo, lifted } = liftClientContext([
     { role: 'user', content: '第一条' },
     { role: 'assistant', content: '好的' },
@@ -175,7 +177,54 @@ test('leaves a user message in the middle of the conversation alone even when it
     { role: 'user', content: '最后一条' },
   ])
 
-  assert.equal(convo[2], middle)
+  assert.deepEqual(convo.map((m) => m.content), ['第一条', '好的', '中间这一句', '收到', '最后一条'])
+  assert.ok(lifted.includes('An old notice.'))
+})
+
+test('drops a middle user message that held nothing but a reminder', () => {
+  const reminder = '<system-reminder>\nOnly a notice.\n</system-reminder>'
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: '第一条' },
+    { role: 'assistant', content: '好的' },
+    { role: 'user', content: reminder },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: '最后一条' },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['第一条', '好的', '收到', '最后一条'])
+  assert.ok(lifted.includes('Only a notice.'))
+})
+
+test('takes a client-context message out of the history by its content, whatever the gateway called it', () => {
+  // The gateway turns a `system`-role message between turns into a `user`
+  // message (live capture 2026-12-19: a hook notice and "You are powered by
+  // the model …" arrived as user turns). The text is the client's context,
+  // not the user's words, so the history must not read as if the user had
+  // said it.
+  const hook = 'PreToolUse:Write hook additional context: [current time] 2026-12-19 23:01:40 Saturday (CST)\n\nPostToolUse:Write hook additional context: Concord: you edited files without a work claim.'
+  const powered = 'You are powered by the model aws-quick/smart.'
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: 'make the file' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: hook },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'which two lines are in it' },
+    { role: 'user', content: powered },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['make the file', 'done', 'ok', 'which two lines are in it'])
+  assert.ok(lifted.includes('you edited files without a work claim'))
+  assert.ok(lifted.includes('You are powered by the model aws-quick/smart.'))
+})
+
+test('leaves a user sentence that merely mentions a hook alone', () => {
+  const said = 'The PreToolUse hook keeps firing on my machine; how do I stop it?'
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: 'first' },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: said },
+  ])
+  assert.deepEqual(convo.map((m) => m.content), ['first', 'ok', said])
   assert.equal(lifted, '')
 })
 
