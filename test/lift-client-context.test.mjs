@@ -313,3 +313,21 @@ test('keeps a very long instruction file inside a frame that also carries a 150 
   assert.ok(payload.custom_prompt.startsWith(routing), 'the tool routing still comes first')
   assert.ok(payload.custom_prompt.includes(CLIENT_CONTEXT_HEAD), 'the lifted block is labelled')
 })
+
+test('the question survives a notice the client sends as its own message after it, and is searched for its head blocks', async () => {
+  const { liftClientContext } = await import('../lib/native.mjs')
+  const msgs = [
+    { role: 'user', content: '<system-reminder>\nCodebase and user instructions are shown below.\n</system-reminder>' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: '<system-reminder>\nA task notice from the client.\n</system-reminder>\nSummarize the files' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'b1', type: 'function', function: { name: 'Read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'b1', content: 'read ok' },
+    { role: 'user', content: '<system-reminder>\nPreToolUse:Write hook additional context: x\n</system-reminder>' },
+  ]
+  const { convo, lifted } = liftClientContext(msgs)
+  const users = convo.filter((m) => m.role === 'user')
+  assert.equal(users.length, 1, 'the notice-only message at the end is dropped, the question stays')
+  assert.equal(users[0].content, 'Summarize the files', 'the notice in front of the question is lifted with it')
+  assert.match(lifted, /A task notice from the client/)
+  assert.match(lifted, /PreToolUse:Write hook additional context/)
+})
