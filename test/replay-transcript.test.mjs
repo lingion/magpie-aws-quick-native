@@ -207,5 +207,3 @@ test('the routing text tells the model that the client app narrates its own work
   assert.match(text, /continue from it|work already done/i, 'the model is told to continue from it')
   assert.match(text, /never (restate|repeat)|do not re-ask/i, 'the model must not restate it')
 })
-
-
