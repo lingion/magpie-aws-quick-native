@@ -60,6 +60,7 @@ class FakeSocket {
   close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
   emit(evt) { this.onmessage?.({ data: frame(evt) }) }
   userMessages() { return this.frames.filter((f) => f.type === 'user_message').map((f) => f.payload) }
+  texts() { return this.userMessages().map((p) => String(p?.text ?? '')) }
   results() { return this.frames.filter((f) => f.type === 'tool_result').map((f) => f.payload) }
 }
 
@@ -192,6 +193,44 @@ test('a replayed call gets the result of the call that asked the same thing, eve
     const res = await pending
     assert.equal(res.status, 200, `status ${res.status}: ${h.logs.slice(-6).join(' | ')}`)
     assert.equal((await res.json()).choices[0].message.content, "src/main.ts")
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('a call of a second tool is never answered with the first tool result', { timeout: 60_000 }, async () => {
+  const h = harness()
+  try {
+    const tools = [tool('Write'), tool('Read')]
+    // A history with a read whose result the client recorded, and a request
+    // for another read that has none. A lookup that falls back to the first
+    // recorded result of any tool hands the second read the first one's file,
+    // and the model reads a file it never opened.
+    const history = [
+      { role: 'user', content: 'Write notes/a.txt with KAPPA-1' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'r_old', type: 'function', function: { name: 'Read', arguments: '{"file_path":"notes/a.txt"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'r_old', content: '1→KAPPA-1' },
+      { role: 'assistant', content: 'The file holds KAPPA-1.' },
+      { role: 'user', content: 'Read notes/b.txt too' },
+    ]
+    const pending = h.bridge.handle({ model: 'smart', stream: false, tools, messages: history }, { sessionKey: 'sess-crossname' })
+    const ws = await until(() => FakeSocket.open[0], 'socket')
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await until(() => ws.texts().find((m) => m.includes('Write notes/a.txt')), 'the written history turn')
+    const reg = h.calls.find((c) => c.body?.eventType === 'putOutpost')?.body?.eventBody?.putOutpost
+    const wireOf = (re) => (reg.capabilities[0].tools.find((t) => re.test(t.name)) ?? reg.capabilities[0].tools[0]).name
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: wireOf(/Read/), tool_call_id: 's1', arguments: { file_path: 'notes/a.txt' } } })
+    const seeded = await until(() => ws.results()[0], 'the replayed read result')
+    assert.equal(seeded.result.content[0].text, '1→KAPPA-1')
+    // The same tool, another file, no result recorded for it.
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_name: wireOf(/Read/), tool_call_id: 's2', arguments: { file_path: 'notes/b.txt' } } })
+    const second = await until(() => ws.results()[1], 'the second read result')
+    assert.ok(!/KAPPA-1/.test(second.result.content[0].text), `a read of another file got the first read's content: ${second.result.content[0].text}`)
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
