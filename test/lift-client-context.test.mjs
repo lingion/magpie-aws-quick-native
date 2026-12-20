@@ -13,6 +13,45 @@ import { setInstructions, frameBytes, UPSTREAM_TEXT_LIMIT } from '../lib/transla
 const CODEX_INSTRUCTIONS = '# AGENTS.md instructions for /Users/me/project\n\n<INSTRUCTIONS>\n## Core Rules\n- Always run the tests.\n- Never commit secrets.\n</INSTRUCTIONS>'
 const CODEX_ENVIRONMENT = '<environment_context>\n  <cwd>/Users/me/project</cwd>\n  <shell>zsh</shell>\n</environment_context>'
 
+// Codex CLI 0.175 (the version on this machine, live capture 2026-12-20) sends
+// the heading with no directory at all: "# AGENTS.md instructions" followed by
+// the same <INSTRUCTIONS> body. The gateway joined the environment block
+// straight after the closing tag and the user's request after that. With the
+// directory required by the old pattern this block stayed in the user message
+// and the model answered the rules as an injection ("a block styled as
+// 'AGENTS.md instructions' … treating it as untrusted"), before doing the task
+// with Quick's own file tools.
+const CODEX_CLI_INSTRUCTIONS = '# AGENTS.md instructions\n\n<INSTRUCTIONS>\n## Core Rules\n- Always run the tests.\n</INSTRUCTIONS>'
+const CODEX_REMINDER = '<system-reminder>\n<tools>\nDeferred tool namespaces:\n- mcp__concord: Concord coordinates coding agents through five workflow tools.\n</tools>\n</system-reminder>'
+
+test('lifts the Codex CLI instruction block that carries no directory', () => {
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: `${CODEX_CLI_INSTRUCTIONS}${CODEX_ENVIRONMENT}Run the shell command echo CX2 and reply with its output.` },
+  ])
+
+  assert.deepEqual(convo.map((m) => m.content), ['Run the shell command echo CX2 and reply with its output.'])
+  assert.ok(lifted.includes('Always run the tests.'), 'the instruction file text is lifted')
+  assert.ok(lifted.includes('<cwd>/Users/me/project</cwd>'), 'the environment block is lifted')
+  assert.ok(!lifted.includes('instructions for undefined'), 'no directory is invented')
+})
+
+test('lifts every block of a real Codex CLI request, keeping the request and the tool notice', () => {
+  // The full shape the Codex CLI sent: instruction file + environment block +
+  // request in one message, then a deferred-tools reminder as the newest user
+  // message. The reminder names the client's MCP tools, so it is the client's
+  // context; the request must be the only text of the turn.
+  const { convo, lifted } = liftClientContext([
+    { role: 'user', content: `${CODEX_CLI_INSTRUCTIONS}${CODEX_ENVIRONMENT}Create notes/c1.txt containing CODEX-ONE using the shell.` },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: CODEX_REMINDER },
+  ])
+
+  assert.equal(convo[0].content, 'Create notes/c1.txt containing CODEX-ONE using the shell.')
+  assert.ok(!convo.some((m) => String(m.content).includes('AGENTS.md')), 'no instruction file text is left in the conversation')
+  assert.ok(!convo.some((m) => String(m.content).includes('<system-reminder>')), 'no reminder tags are left in the conversation')
+  assert.ok(lifted.includes('mcp__concord'), 'the tool notice is lifted with the client context')
+})
+
 test('removes the Codex instruction file and environment block from the first user message', () => {
   const first = `${CODEX_INSTRUCTIONS}\n${CODEX_ENVIRONMENT}\n请优化 README`
   const { convo, lifted } = liftClientContext([

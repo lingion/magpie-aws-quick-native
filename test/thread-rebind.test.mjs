@@ -61,6 +61,7 @@ class FakeSocket {
   close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
   emit(evt) { this.onmessage?.({ data: frame(evt) }) }
   userMessages() { return this.frames.filter((f) => f.type === 'user_message').map((f) => f.payload) }
+  results() { return this.frames.filter((f) => f.type === 'tool_result').map((f) => f.payload) }
 }
 
 function harness() {
@@ -160,11 +161,20 @@ test('a request continues the cached thread on a new device when its own is gone
   }
 })
 
-// A thread Quick is still waiting on cannot move: the call id belongs to the
-// old device, a tool_result frame for it is dropped, and a plain message on
-// that thread produced no reply at all (both live-tested: keepalives, then an
-// empty turn). Such a request still starts a fresh thread with the transcript.
-test('a thread waiting on a tool result starts a new thread instead of rebinding', { timeout: 30_000 }, async () => {
+// A thread Quick is still waiting on moves too. It used to start a fresh
+// thread with the transcript, and that replay is what the model answers as
+// somebody else's record ("Noted that a prior turn already ran this — but I
+// don't have a verified result from my own tool call for that", live
+// 2026-12-20). The call ids belong to the thread, not to the outpost: a new
+// device that binds the thread adopts them and delivers the results.
+//
+// One limit is not this test's to prove: an outpost that is already
+// unregistered cannot answer its call any more (Quick answers the same thread
+// with "SNCS outpost invoke error … 404", live probe8). That is why a device
+// waiting on a result is never closed for idleness or evicted (see
+// abandoned-device.test.mjs); a device that is gone anyway still keeps the
+// thread, which is all this bridge can do.
+test('a thread waiting on a tool result rebinds to a new device instead of starting a new thread', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const first = h.bridge.handle(request('read the file', [tool('Read')]))
@@ -186,20 +196,20 @@ test('a thread waiting on a tool result starts a new thread instead of rebinding
         { role: 'tool', tool_call_id: 'call-1', content: 'file content' },
       ],
     })
-    // A fresh thread: it primes, then gets the request with its replay.
-    const fresh = await until(() => FakeSocket.open[1], 'the fresh socket')
-    await until(() => fresh.userMessages().length >= 1, 'the priming turn')
-    const t2 = fresh.userMessages()[0].thread_id
-    fresh.emit({ type: 'thinking_delta', thread_id: t2, payload: { delta: 'load_skill quickway' } })
-    fresh.emit({ type: 'message_complete', thread_id: t2, payload: {} })
-    await until(() => fresh.userMessages().length >= 2, 'the request turn')
+    // The new device binds the old thread and delivers the result on it: no
+    // priming turn, no replay.
+    const fresh = await until(() => FakeSocket.open[1], 'the new socket')
+    const result = await until(() => fresh.results()[0], 'the tool result on the new device')
+    assert.equal(result.tool_call_id, 'call-1')
+    const t2 = fresh.userMessages()[0]?.thread_id ?? oldTid
     fresh.emit({ type: 'text_delta', thread_id: t2, payload: { delta: 'done' } })
     fresh.emit({ type: 'message_complete', thread_id: t2, payload: {} })
 
     assert.ok(await second, 'the second request was served by the bridge')
-    assert.ok(h.logs.some((l) => l.includes('is waiting on a tool result')), 'the thread was not rebound')
-    assert.notEqual(t2, oldTid, 'a new thread was started')
-    assert.ok(!h.logs.some((l) => l.includes('rebinding thread')), 'nothing was rebound')
+    assert.ok(h.logs.some((l) => l.includes('rebinding thread')), 'the thread was rebound')
+    assert.ok(h.logs.some((l) => l.includes('still waits on 1 tool result(s)')), 'the new device adopted the call')
+    assert.equal(t2, oldTid, 'the same thread continued')
+    assert.ok(!h.logs.some((l) => l.includes('replaying into a new thread')), 'nothing was replayed')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

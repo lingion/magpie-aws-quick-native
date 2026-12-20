@@ -19,7 +19,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createNativeBridge } from '../lib/native.mjs'
-import { createSessionStore } from '../lib/sessions.mjs'
+import { createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
 
 const tick = () => new Promise((r) => { const t = setTimeout(r, 1); t.ref?.() })
 async function until(fn, what, ms = 20_000) {
@@ -67,7 +67,7 @@ class FakeSocket {
   static all() { return FakeSocket.open.flatMap((s) => s.userMessages()) }
 }
 
-function harness(identity, file) {
+function harness(identity, file, store) {
   // Each account gets its own sockets: both bridges run in one process here,
   // and a shared list would hand the second account the first one's socket.
   const mine = []
@@ -82,7 +82,7 @@ function harness(identity, file) {
     backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
     // The plugin host keeps one store per account, all on one file (see the
     // sessionKeyScope keys): the second account reads what the first wrote.
-    sessions: createSessionStore({ file }),
+    sessions: store ?? createSessionStore({ file }),
     identity,
     log: (l) => logs.push(l),
   })
@@ -179,3 +179,238 @@ test('a session moved to another account carries on as a thread of its own, not 
     b?.restore()
   }
 })
+
+// The gateway moves a session between accounts in both directions (A rests,
+// B rests, A serves again), and every move used to leave the older account's
+// key naming the thread the session had left. The next request on that
+// account read the stale entry first and continued a thread that was missing
+// the turns in between: one conversation, two threads, and an answer that
+// belonged to an earlier turn (live 2026-12-20, Claude Code: the fifth turn
+// answered from the thread of the third). The newest state of the session is
+// the thread the last request wrote, whichever account it is on.
+test('a session that bounces between two accounts keeps one thread per account, the newest one', { timeout: 90_000 }, async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'aqz-xbounce-')), 'threads.json')
+  const tools = [tool('Read')]
+  const a = harness('account-a', file)
+  let b
+  const turn = async (h, history, answer, key = 'sess-2') => {
+    const mark = history[history.length - 1].content
+    const req = h.bridge.handle({ model: 'smart', stream: false, tools, messages: history }, { sessionKey: key })
+    // Turns the bridge writes ahead of the request (the priming turn, the
+    // history of a session carried over) are answered one at a time; the turn
+    // carrying the newest message is the request.
+    let m
+    for (let i = 0; ; i++) {
+      const ws = await until(() => h.sockets().find((s) => s.userMessages().length > i), `turn ${i + 1}`)
+      m = ws.userMessages()[i]
+      if (String(m.text || '').includes(mark)) break
+      ws.emit({ type: 'thinking_delta', thread_id: m.thread_id, payload: { delta: 'calling load_skill for quickway' } })
+      ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
+      ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+    }
+    const ws = h.sockets().find((s) => s.userMessages().includes(m))
+    ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: answer } })
+    ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+    const msg = (await (await req).json()).choices[0].message
+    // The bridge stores the turn's entry after the response is delivered: wait
+    // for it, or the next account reads the record from before this turn.
+    await new Promise((r) => setTimeout(r, 400))
+    return { thread: m.thread_id, reply: msg }
+  }
+  const settle = async () => {
+    await new Promise((r) => setTimeout(r, 300))
+    return until(() => {
+      try { return Object.keys(JSON.parse(readFileSync(file, 'utf8')).entries || {}).length > 0 } catch { return false }
+    }, 'entries on disk')
+  }
+  try {
+    // Turn 1 on A.
+    const t1 = await turn(a, [{ role: 'user', content: 'one' }], 'answer one')
+    await settle()
+    await a.bridge.close().catch(() => {})
+    // Turn 2 on B: the session moved, the history is written here.
+    b = harness('account-b', file)
+    const t2 = await turn(b, [{ role: 'user', content: 'one' }, t1.reply, { role: 'user', content: 'two' }], 'answer two')
+    await settle()
+    assert.ok(b.logs.some((l) => l.includes('is held by another account')), 'B carried the session over')
+    await b.bridge.close().catch(() => {})
+    // Turn 3 back on A: A's key still names the thread of turn 1, which never
+    // saw turn 2. The conversation goes on as a thread of A again, with all of
+    // it written, and the stale pointer is gone.
+    const a2 = harness('account-a', file)
+    try {
+      const t3 = await turn(a2, [
+        { role: 'user', content: 'one' }, t1.reply,
+        { role: 'user', content: 'two' }, t2.reply,
+        { role: 'user', content: 'three' },
+      ], 'answer three')
+      assert.ok(a2.logs.some((l) => l.includes('is held by another account')), 'A carried the session back')
+      assert.notEqual(t3.thread, t1.thread, 'the stale thread of turn 1 is not continued')
+      const ws = a2.sockets().flatMap((s) => s.userMessages())
+      assert.ok(ws.some((t) => String(t.text || '').includes('two')), 'the turn that happened on B is part of the conversation')
+      // And the next turn on A continues the thread it just wrote.
+      const t4 = await turn(a2, [
+        { role: 'user', content: 'one' }, t1.reply,
+        { role: 'user', content: 'two' }, t2.reply,
+        { role: 'user', content: 'three' }, t3.reply,
+        { role: 'user', content: 'four' },
+      ], 'answer four')
+      assert.equal(t4.thread, t3.thread, 'the fourth turn continues the thread the third wrote')
+    } finally {
+      await a2.bridge.close().catch(() => {})
+      a2.restore()
+    }
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b?.bridge.close().catch(() => {})
+    a.restore()
+    b?.restore()
+  }
+})
+
+// Answer every user turn that arrives, across all sockets of one harness,
+// until one of them asks `matchText`; that one gets `answer` and is returned.
+// Turns are answered in the order they arrive: a new thread starts with its
+// priming turn, which the bridge waits on before it sends the request.
+async function answerUntil(h, matchText, answer, ms = 30_000) {
+  const answered = new Set()
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    for (const sock of h.sockets()) {
+      for (const m of sock.userMessages()) {
+        if (answered.has(m)) continue
+        answered.add(m)
+        if (String(m.text || '').includes(matchText)) {
+          sock.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: answer } })
+          sock.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+          return m
+        }
+        sock.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
+        sock.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+      }
+    }
+    await tick()
+  }
+  throw new Error(`timed out waiting for the turn asking ${matchText}`)
+}
+
+// A client session id covers every agent of that client session: Claude Code
+// gives its main agent and each subagent the same id. The record under the id
+// names whichever thread wrote last, so a request must be checked against the
+// record's own reply before the record is followed — otherwise the main agent
+// is moved onto a subagent's thread, or a content match that carries the whole
+// conversation is thrown away as "stale".
+test('a subagent that shares the session id does not take the main agent to its thread', { timeout: 90_000 }, async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'aqz-subsess-')), 'threads.json')
+  const tools = [tool('Read')]
+  const h = harness('account-a', file)
+  const turn = async (history, answer) => {
+    const mark = history[history.length - 1].content
+    const req = h.bridge.handle({ model: 'smart', stream: false, tools, messages: history }, { sessionKey: 'sess-sub' })
+    const m = await answerUntil(h, mark, answer)
+    const msg = (await (await req).json()).choices[0].message
+    // The entry is stored after the response is delivered.
+    await new Promise((r) => setTimeout(r, 300))
+    return { thread: m.thread_id, reply: msg }
+  }
+  try {
+    const main1 = await turn([{ role: 'user', content: 'main one' }], 'answer main one')
+    // The subagent writes its record after the main agent's turn: the session
+    // key now names the subagent's thread.
+    const sub1 = await turn([{ role: 'user', content: 'sub one' }], 'answer sub one')
+    assert.notEqual(sub1.thread, main1.thread, 'the subagent got a thread of its own')
+    // The main agent asks again with its own history: it continues its own
+    // thread, not the subagent's, whatever the session record says.
+    const main2 = await turn([
+      { role: 'user', content: 'main one' }, main1.reply,
+      { role: 'user', content: 'main two' },
+    ], 'answer main two')
+    assert.equal(main2.thread, main1.thread, 'the main agent continued its own thread')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+// The carry branch takes both session keys before it writes any history, so
+// that the next request cannot read a stale pointer; every ending but a
+// completed turn hands them back. A carry that fails before writing (the
+// account cannot register a device) must leave the session exactly where it
+// was, or both accounts lose their pointer to the thread and the next request
+// replays the transcript.
+test('a carry that fails before it wrote any history puts both session keys back', { timeout: 90_000 }, async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'aqz-carryfail-')), 'threads.json')
+  const tools = [tool('Read')]
+  // One store object per test, shared by both bridges: the plugin host keeps
+  // one store per account, and a second instance over the same file is what
+  // the merge exists for — but a bridge that is closed without flushing holds
+  // a snapshot that would overwrite the file later (see closeDevice). The
+  // restore of a failed carry is checked here, not the merge.
+  const store = createSessionStore({ file })
+  const a = harness('account-a', file, store)
+  let reply
+  try {
+    const req = a.bridge.handle({ model: 'smart', stream: false, tools, messages: [{ role: 'user', content: 'one' }] }, { sessionKey: 'sess-fail' })
+    await answerUntil(a, 'one', 'answer one')
+    reply = (await (await req).json()).choices[0].message
+    // The store writes on a short timer, and this account's host goes away
+    // right after the turn: flush it the way a host restart would not.
+    await new Promise((r) => setTimeout(r, 600))
+    const keysBefore = readKeys(file)
+    assert.ok(keysBefore.some((k) => k.includes('sess:')), 'the session keys are on disk')
+  } finally {
+    await a.bridge.close().catch(() => {})
+    a.restore()
+  }
+  const keysBefore = readKeys(file)
+  assert.equal(keysBefore.length, 2, 'one session key per account scope')
+  // Account B carries the session, and its device registration fails: the
+  // request fails (there is nowhere else to go), and both keys A wrote must
+  // still be there. `sessions` is a stand-in whose `take` is visible here, so
+  // the request ends the moment the carry takes the keys.
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ status: 500 })
+  const taken = []
+  const seen = {
+    ...store,
+    has: (k) => store.has(k),
+    peek: (k) => store.peek(k),
+    findEntry: (p) => store.findEntry(p),
+    take: (k) => { const e = store.take(k); if (e) taken.push(k); return e },
+    set: (k, e) => store.set(k, e),
+    drop: (k) => store.drop(k),
+  }
+  const b = createNativeBridge({
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    sessions: seen,
+    identity: 'account-b',
+    log: (l) => b.logs.push(l),
+  })
+  b.logs = []
+  try {
+    await b.handle({
+      model: 'smart', stream: false, tools,
+      messages: [{ role: 'user', content: 'one' }, reply, { role: 'user', content: 'two' }],
+    }, { sessionKey: 'sess-fail' }).then((r) => r?.json?.()).catch(() => {})
+    // Account B can only see the shared key: this account's own key lives in
+    // A's scope and is never read here. Both are on disk before and after.
+    const shared = keysBefore.filter((k) => k.includes(SHARED_PREFIX))
+    assert.equal(shared.length, 1, 'one shared session key')
+    assert.ok(taken.includes(shared[0]), 'the carry took the shared session key')
+    // The restore is written on the store's own timer.
+    await new Promise((r) => setTimeout(r, 400))
+    assert.deepEqual(readKeys(file), keysBefore, `both session keys are still on disk after the failed carry ${JSON.stringify({ disk: readKeys(file), before: keysBefore, taken, log: b.logs, journal: (() => { try { return readFileSync(file + '.claims', 'utf8') } catch (e) { return String(e) } })() })}`)
+  } finally {
+    globalThis.fetch = realFetch
+    await b.close().catch(() => {})
+  }
+})
+
+// The shared key's scope prefix, from the module that builds it.
+const SHARED_PREFIX = `sess:${sessionKeyScope()}:`
+
+function readKeys(file) {
+  try {
+    return Object.keys(JSON.parse(readFileSync(file, 'utf8')).entries || {}).filter((k) => k.includes('sess:')).sort()
+  } catch { return [] }
+}

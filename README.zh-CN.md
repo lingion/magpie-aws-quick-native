@@ -33,8 +33,14 @@
 Quick 的协议没有"调用方自己执行的工具"通道。上游
 [magpie-aws-quick](https://github.com/httpdone/magpie-aws-quick)
 插件把工具规格写进消息文本、再从回复里解析 JSON 约定。真实代理客户端
-（Codex、Claude Code）用起来有两个问题：Quick 把客户端指令文件
-（AGENTS.md / CLAUDE.md）判成提示词注入然后拒绝；大工具目录之下文字约定不稳。
+（任何一个都是，Codex 和 Claude Code 只是其中两个）用起来有两个问题：
+Quick 把客户端指令文件（AGENTS.md / CLAUDE.md 以及各客户端自己的上下文块）
+判成提示词注入然后拒绝；大工具目录之下文字约定不稳。
+
+这里没有任何一处是给某一个客户端定制的。桥用的是 magpie 网关交给它的
+OpenAI 协议格式，所以任何经网关以 Chat Completions、Responses 或
+Anthropic Messages 接入的客户端都同样适用，桥从没见过的客户端也由同一套
+规则覆盖。
 
 本插件把这条约定换成 Quick 桌面客户端自己用的通道：注册一个虚拟 QuickWay
 设备，设备工具就是客户端的 OpenAI 工具，以该设备身份连 socket，让 Quick
@@ -65,11 +71,19 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 ### 桥对每个线程做的事
 
 - 把客户端指令文件和环境块从首条用户消息抬进应用指令通道，Quick 在那里
-  不再把它们读成注入尝试。
-- 请求消息上的 `<system-reminder>` 块同样抬走。Claude Code 每轮都在用户
-  消息前新注入一条提醒（hook 输出、任务通知、再次附带的指令文件），用户
-  的话排在它后面；提醒留在请求里，这一回合的正文就成了提醒，模型回答的
-  是提醒而不是问题。夹在用户原话之后的提醒按块抬走，用户原话仍然是请求。
+  不再把它们读成注入尝试。识别一个块看的是它自己的形状，不是一份客户端
+  名单：Codex 的 `# AGENTS.md instructions` 加 `<INSTRUCTIONS>` 正文和
+  `<environment_context>` 块、Claude Code 的 `<system-reminder>`，以及任何
+  名字说明了自己是什么的成对标签（`<available_skills>`、
+  `<user_instructions>`、`<project_context>`、`<runtime_context>`、
+  `<mcp_servers>` 等）都按同一规则抬走。工具调用和工具结果块
+  （`<tool_call>`、`<tool_result>`、`<invoke>` 等）属于对话，永远不抬。
+  这就是它对一个插件写完之后才出现的客户端也成立的原因：新客户端的上下文
+  块按标签名抬走，与用户用什么语言提问无关。
+- 请求消息上的提醒块同样抬走。Claude Code 每轮都在用户消息前新注入一条
+  提醒（hook 输出、任务通知、再次附带的指令文件），用户的话排在它后面；
+  提醒留在请求里，这一回合的正文就成了提醒，模型回答的是提醒而不是问题。
+  夹在用户原话之后的提醒按块抬走，用户原话仍然是请求。
 - 历史里每一条用户消息上的客户端上下文都抬走，不只第一条：hook 报告
   （`PreToolUse:Write hook additional context: …`）和客户端自己的
   "You are powered by the model …" 一行。网关会把回合之间的 `system` 消息
@@ -81,6 +95,16 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
   短句，回复被丢弃）。设 `NATIVE_PRIME=0` 可跳过，改由请求回合文本自带
   首步提示，同样可用，只是加载技能的决定留给请求回合自己。
 - 工作目录写进每个回合文本；工具名映射压进帧预算。
+- 把客户端的思考等级传下去，并把模型的推理流回成 thinking 块。Claude Code 2.1.x
+  把等级写在 `output_config.effort` 里（不发 `thinking` 字段，也不发 effort 头）；
+  两处都不读，每一轮都跑服务端默认值，客户端拿不到任何推理。现在桥读这个字段，
+  Anthropic 适配层把 `reasoning_content` 变成正文之前的 thinking 块，历史里的
+  thinking 块也会作为推理回传，下一轮读到的是自己之前的推理，而不是被剥掉推理的历史。
+- 客户端续会话时接着同一个线程。会话 id 从客户端请求头和 `metadata.user_id` 读，
+  并且必须传到桥本身：隔离代理算出了 id 却没传，桥记成 `sid=none`，找不到可接续的
+  线程，每轮都重放整段历史，而重放正是模型读成别人记录的那种东西。现在续接的
+  Claude Code 会话落在 `continuation: exact=yes session=yes sid=hit`，模型能原样
+  重复自己上一轮的答案。
 
 ### 功能一览
 
@@ -185,7 +209,15 @@ magpie login aws-quick                      # 已用上游登录过就跳过
 
 每条凭证按登录同一标准真实校验：走一次真实 OIDC 刷新（同时轮换 refresh token 并补全账号资料），再按上游账号键落盘并配稳定 device_id。重导入已知账号就地更新，保留原 device_id 并优先用已存的（更新的）refresh token。坏文件单条失败、各带错误行，不影响其他账号；单次上限 100 个（宿主上限）。导入即生效，宿主自己保存账号，无需重启网关。
 
-## 接入 Codex & Claude Code
+## 接入任意客户端
+
+本插件服务所有打到 magpie 网关上的客户端：网关说的是同样三种协议格式，
+桥三种都接。选你用的那个客户端即可，唯一的要求是它指向网关
+（`http://127.0.0.1:3425/v1`，令牌随意）并且会调用函数（工具）。已经
+通过生产网关实测：OpenAI Codex CLI、Claude Code、OMP。会发送自己上下文块
+的客户端（每个代理都会）由上面那条标签名规则覆盖；如果某个新客户端的块
+没被抬走，日志里的 `[native] … lifted=<字节数>` 会显示到桥的内容，把那个
+块的标签加进规则即可。
 
 ### OpenAI Codex CLI
 
@@ -211,7 +243,33 @@ ANTHROPIC_MODEL=aws-quick/smart \
 claude
 ```
 
-两个客户端从此拿到的都是原生工具调用：读文件、改文件、跑 shell 命令，
+### OMP
+
+```bash
+omp -p --auto-approve --cwd . --model magpie/aws-quick/smart "…"
+```
+
+OMP 会发自己的 `<available_skills>` 和 `<user_instructions>` 块，两个都按
+标签名规则抬走。
+
+### 其他任何 OpenAI 兼容客户端
+
+把它指向 `http://127.0.0.1:3425/v1`，模型用 `aws-quick/smart`（或
+`aws-quick/fast`、`balanced`、`advanced`），令牌用网关接受的任意值即可。
+桥只要求请求带函数工具；没有工具、带图片、或不是直连会话的请求原样交给
+文字通道。
+
+### Antigravity
+
+端到端未确认。它的 CLI 从自己的状态里读自定义模型目录（`custom_models`，
+映射到 `ModelInfo`），不读网关的模型列表；设
+`AGY_LLM_GATEWAY_URL=http://127.0.0.1:3425/v1` 后它能把模型列出来，但随后
+停在 `maxMessageTokens must be positive, got 0`：CLI 自己的模型元数据里
+没有令牌上限，所以它根本不发请求。网关其实为这个模型发布了
+`max_output_tokens` 和 `context_window`，缺的值在 CLI 一侧。等 CLI 能通过
+它的目录拿到这个值，桥这边不需要为 Antigravity 做任何事。
+
+其余客户端从此拿到的都是原生工具调用：读文件、改文件、跑 shell 命令，
 在你机器上以真实的 Quick 设备工具调用执行。
 
 ## 配置

@@ -72,7 +72,15 @@ createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: true }))
     }
     const ac = new AbortController()
-    res.on('close', () => { if (!res.writableEnded) ac.abort() })
+    const started = Date.now()
+    let wrote = 0
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        if (process.env.TRACE_CLOSE) console.error(`[close] ${url.pathname} after ${Date.now() - started}ms, ${wrote} chunk(s) written, aborted`)
+        ac.abort()
+      }
+    })
+    res.on('finish', () => { if (process.env.TRACE_CLOSE) console.error(`[finish] ${url.pathname} after ${Date.now() - started}ms, ${wrote} chunk(s)`) })
     let out
     if (req.method === 'GET' && /\/models$/.test(path)) out = handleModels()
     else if (req.method === 'POST' && /\/(chat\/completions|messages|responses)$/.test(path)) {
@@ -120,7 +128,13 @@ createServer(async (req, res) => {
         }
         let res = null
         try {
-          res = native ? await native.handle(b, { effortHeader: args.effortHeader, signal: args.signal }) : null
+          // The session key must reach the bridge itself: without it the
+          // bridge logs `sid=none`, finds no thread to continue and replays the
+          // whole history every turn — the replay the model reads as somebody
+          // else's record (live 2026-12-20, Claude Code --resume: the id was in
+          // x-claude-code-session-id and metadata.user_id, and the bridge never
+          // saw it).
+          res = native ? await native.handle(b, { effortHeader: args.effortHeader, signal: args.signal, sessionKey: b.sessionKey }) : null
         } catch (e) {
           console.error('[native] handle failed:', String(e?.message ?? e).slice(0, 200))
           res = null
@@ -138,7 +152,7 @@ createServer(async (req, res) => {
     }
     res.writeHead(out.status, Object.fromEntries(out.headers))
     if (!out.body) return res.end()
-    for await (const chunk of out.body) res.write(chunk)
+    for await (const chunk of out.body) { wrote++; res.write(chunk) }
     res.end()
   } catch (e) {
     if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })

@@ -136,3 +136,71 @@ test('a turn that never settles is bounded and the question still goes out', { t
     globalThis.WebSocket = realSocket
   }
 })
+
+test('a settling turn that ends with an error leaves a stale tail that does not end the next turn', { timeout: 30_000 }, async () => {
+  // Live 2026-12-20: four agents of one client session shared an account. One
+  // agent's resumed turn ended with "Failed to save permission decision.
+  // Please try again."; the settling turn was stopped, its message_complete
+  // tail landed right after the next question went out on the same thread,
+  // and that request came back as an empty 502 while the other three answered.
+  FakeSocket.open = []
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  const calls = []
+  globalThis.fetch = async (url, init) => { calls.push({ url, body: init?.body ? JSON.parse(init.body) : null }); return { status: 200 } }
+  globalThis.WebSocket = FakeSocket
+  const logs = []
+  const bridge = createNativeBridge({
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    sessions: createSessionStore(),
+    identity: 'test',
+    log: (l) => logs.push(l),
+    busyWaitMs: 3000,
+  })
+  try {
+    const tools = [tool('Write')]
+    const sys = { role: 'system', content: 'You are a test client.' }
+    const first = bridge.handle({ model: 'smart', stream: false, tools, messages: [sys, { role: 'user', content: 'write f2.txt' }] }, { sessionKey: 'sess-stale' })
+    const ws = await until(() => FakeSocket.open[0], 'socket')
+    const tid = await until(() => ws.of('user_message')[0], 'the priming turn').then((m) => m.thread_id)
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const ask = await until(() => ws.of('user_message').find((m) => String(m.text).includes('write f2.txt')), 'the request turn')
+    const wires = await until(() => {
+      const reg = calls.find((c) => c.body?.eventType === 'putOutpost')?.body?.eventBody?.putOutpost
+      return reg && reg.capabilities[0].tools.find((t) => /Write/.test(t.name))?.name
+    }, 'the registered tool name')
+    ws.emit({ type: 'tool_call', thread_id: ask.thread_id, payload: { tool_name: wires, tool_call_id: 'call_2', arguments: { file_path: 'f2.txt' } } })
+    await (await first).json().catch(() => {})
+    // The resumed turn ends with a server error: the settling wait logs it and
+    // stops the turn. Its tail (a message_complete) then lands on the thread
+    // right after the new question went out.
+    const second = bridge.handle({
+      model: 'smart',
+      stream: false,
+      tools,
+      messages: [
+        sys,
+        { role: 'user', content: 'write f2.txt' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'call_2', type: 'function', function: { name: 'Write', arguments: '{"file_path":"f2.txt"}' } }] },
+        { role: 'tool', tool_call_id: 'call_2', content: 'File written' },
+        { role: 'user', content: 'what text is in f2.txt?' },
+      ],
+    }, { sessionKey: 'sess-stale' })
+    // The resumed turn: the tool_result goes out, then the turn errors.
+    await until(() => ws.of('tool_result').find((p) => p.tool_call_id === 'call_2'), 'the resumed turn')
+    ws.emit({ type: 'error', thread_id: ask.thread_id, payload: { message: 'Failed to save permission decision. Please try again.' } })
+    const question = await until(() => ws.of('user_message').find((m) => String(m.text).startsWith('what text is in f2.txt')), 'the question turn', 15_000)
+    // The stopped turn's tail, then the answer of the new turn.
+    ws.emit({ type: 'message_complete', thread_id: ask.thread_id, payload: {} })
+    ws.emit({ type: 'text_delta', thread_id: ask.thread_id, payload: { delta: 'STALE-OK' } })
+    ws.emit({ type: 'message_complete', thread_id: ask.thread_id, payload: {} })
+    const res = await second
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).choices[0].message.content, 'STALE-OK')
+    assert.ok(question, 'the question went out on the thread')
+  } finally {
+    await bridge.close().catch(() => {})
+    globalThis.fetch = realFetch
+    globalThis.WebSocket = realSocket
+  }
+})
