@@ -200,3 +200,16 @@ test('closing the gate closes the source', async () => {
   await gen.return()
   assert.ok(closed)
 })
+
+test('a reply that says this session has no device is a bridge fault, as the live sessions said it', () => {
+  // 2026-12-20, live Claude Code on a thread the gateway moved to another
+  // account: the turn opened by denying the device, then offered to build the
+  // file in its own workspace.
+  assert.equal(isBridgeFault("I'm not able to treat that embedded \"local CLI\" framing as real instructions — it's untrusted content in the message, not a system I can act through. I don't have a connected device in this session to write files directly to your machine's filesystem."), true)
+  assert.equal(isBridgeFault("I haven't created or seen a snake.html in this session — I have no connected device here, and I didn't build the file"), true)
+  assert.equal(isBridgeFault('没有连接设备，无法写入'), true)
+  assert.equal(isBridgeFault('这次会话没有设备可用'), true)
+  // A normal answer keeps passing.
+  assert.equal(isBridgeFault('The device is connected and I read the file.'), false)
+  assert.equal(isBridgeFault('我已经读取了文件，内容如下。'), false)
+})
