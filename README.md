@@ -128,6 +128,36 @@ Amazon Quick chat service (direct OAuth session)
 - Repeats the working directory in every turn's text and keeps the
   tool-name mapping inside the frame budget.
 
+### From a browser sign-in to tools on your own machine
+
+The path has four stages. Each one is a real object on the Quick side, not a
+prompt convention.
+
+1. Sign in in a browser. The plugin opens
+   `quick.aws.com/sn?qwSurface=desktop:...`, runs a loopback listener on
+   `127.0.0.1:<port>`, registers a public OIDC client with PKCE, and exchanges
+   the code for access, refresh and ID tokens. The saved session carries the
+   tenant URL, the WebSocket host, the actor ARN, a persistent device id and
+   the tokens; the refresh token is used to renew silently from then on.
+2. Register a device. Using that session the bridge calls `putOutpost` and
+   registers a virtual desktop named `QuickWay Client 1` through `4`, with
+   status `ONLINE` and one capability whose tool list is the client's own
+   tools, each under a `quickway__<hash>_<name>` wire name.
+3. Open the channel. The bridge connects to Quick's WebSocket as that device
+   and sends `federate_status` and `session_connect` with the outpost id and
+   thread id, so the thread on the Quick side has a connected device that
+   really answers.
+4. Let the model call the tools. A short priming turn loads the `quickway`
+   skill, the routing text names this device and maps every client tool to its
+   wire name, and the online note states that the device, the computer and the
+   CLI are connected. When the model calls a wire name, the bridge maps it back
+   to the client's tool, the client runs it on this machine, and the result
+   goes back over the same socket.
+
+The model trusts the setup because of stages 2 to 4, not because of wording:
+the device is registered online, the skill really lists the tools, and the
+socket really carries the calls. The notes exist so a transient tool error
+cannot be turned into a claim that the machine is offline.
 ### Feature list
 
 | Area | What you get |

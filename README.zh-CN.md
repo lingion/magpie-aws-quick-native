@@ -106,6 +106,28 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
   Claude Code 会话落在 `continuation: exact=yes session=yes sid=hit`，模型能原样
   重复自己上一轮的答案。
 
+### 从浏览器登录到本机工具
+
+整条路分四段，每一段都是 Quick 侧真实存在的对象，不是提示词约定。
+
+1. 浏览器登录。插件打开 `quick.aws.com/sn?qwSurface=desktop:...`，在本机
+   `127.0.0.1:<端口>` 起回调监听，动态注册 PKCE 的 OIDC 公共客户端，用授权码
+   换取 access、refresh 和 ID 令牌。保存的会话带租户地址、WebSocket 主机、
+   执行者 ARN、持久设备 id 和令牌；之后靠 refresh token 静默续期。
+2. 注册设备。桥用这个会话调 `putOutpost`，注册一个名为 `QuickWay Client 1`
+   到 `QuickWay Client 4` 的虚拟桌面，状态 `ONLINE`，能力里挂着客户端自己的
+   工具，每个工具都有一个 `quickway__<哈希>_<名字>` 的 wire 名。
+3. 建立通道。桥以这台设备的身份连上 Quick 的 WebSocket，发 `federate_status`
+   和 `session_connect`，带上 outpost id 和线程 id，于是 Quick 那一侧的这个
+   线程确实挂着一台会应答的设备。
+4. 让模型调用工具。先发一个短预加载回合加载 `quickway` 技能，路由文本写明
+   设备编号和每个客户端工具到 wire 名的映射，在线说明写明设备、电脑和 CLI 都
+   已连接。模型发出 wire 名后，桥映射回客户端工具，客户端在本机执行，结果再
+   经同一条 socket 送回去。
+
+模型相信这套东西，靠的是第 2 到第 4 段的真实对象，而不是措辞：设备确实注册在
+线，技能确实列出这些工具，socket 确实在传调用。那几句说明的作用是防止把一次
+工具报错误判成机器离线。
 ### 功能一览
 
 | 领域 | 提供什么 |
