@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody } from './lib/sessions.mjs'
+import { createSessionStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody, agentKeyOf, scopedSessionKey } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -122,12 +122,20 @@ function headerOf(input, init, name) {
 // instead (see the fallback in lib/native.mjs).
 // The conversation id headers and body lookup live in lib/sessions.mjs: the
 // gateway wrapper and the isolated test proxy must read them identically.
+// A client session can carry several agents at once (Claude Code runs its
+// subagents on the parent's session id), so the key also carries which agent
+// sent the request: keyed on the session id alone, a subagent and its parent
+// read each other's thread and were answered with each other's tool output
+// (see agentKeyOf).
 function sessionKeyOf(input, init, body) {
+  let headers = null
+  try { headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)) } catch { /* no headers */ }
+  const agent = agentKeyOf(headers, body)
   for (const name of SESSION_HEADERS) {
     const v = headerOf(input, init, name)
-    if (typeof v === 'string' && v.trim()) return v.trim()
+    if (typeof v === 'string' && v.trim()) return scopedSessionKey(v.trim(), agent)
   }
-  return sessionKeyFromBody(body)
+  return scopedSessionKey(sessionKeyFromBody(body), agent)
 }
 // Upstream's text path must key a conversation exactly as the bridge does
 // (see provider.mjs): it is handed the same resolver through options.

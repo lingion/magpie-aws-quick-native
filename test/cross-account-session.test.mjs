@@ -67,7 +67,10 @@ class FakeSocket {
   static all() { return FakeSocket.open.flatMap((s) => s.userMessages()) }
 }
 
-function harness(identity, file, store) {
+// `sessionBinding` defaults to 'any' here: these cases are about the carry
+// mechanics (how a carried conversation is written), not about when a carry is
+// allowed. The policy itself is tested in session-binding-policy.test.mjs.
+function harness(identity, file, store, { sessionBinding = 'any' } = {}) {
   // Each account gets its own sockets: both bridges run in one process here,
   // and a shared list would hand the second account the first one's socket.
   const mine = []
@@ -84,6 +87,7 @@ function harness(identity, file, store) {
     // sessionKeyScope keys): the second account reads what the first wrote.
     sessions: store ?? createSessionStore({ file }),
     identity,
+    sessionBinding,
     log: (l) => logs.push(l),
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }

@@ -12,7 +12,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import nodePath from 'node:path'
 import { handleChatCompletions, handleModels } from './lib/handler.mjs'
-import { createSessionStore as createThreadStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody } from './lib/sessions.mjs'
+import { createSessionStore as createThreadStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody, agentKeyOf, scopedSessionKey } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleMessages } from './lib/anthropic.mjs'
 import { handleResponses } from './lib/responses.mjs'
@@ -142,6 +142,10 @@ createServer(async (req, res) => {
         // Anthropic-to-chat translation does not carry metadata over, and
         // Claude Code puts its session id there (metadata.user_id).
         if (!sk) sk = sessionKeyFromBody(body)
+        // The same agent scoping the production wrapper applies (index.mjs,
+        // sessionKeyOf): a subagent of one Claude Code session shares its
+        // parent's session id, and without the agent id both read one thread.
+        sk = scopedSessionKey(sk, agentKeyOf(req.headers, body))
         if (sk) b = { ...b, sessionKey: String(sk) }
         const key = accountFor(req)
         const { backend, native } = accountState(key)
