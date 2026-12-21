@@ -36,31 +36,56 @@ if (!keys.length) {
   console.error('no OAuth session found in the isolated directory')
   process.exit(1)
 }
-const accountKey = process.env.QUICK_ACCOUNT_KEY || keys[0]
-
-const backend = createDirectBackend({
-  load: () => oauthStore.get(accountKey),
-  persist: (s) => oauthStore.set(accountKey, s),
-  deviceId: oauthDeviceId(oauthStore, accountKey),
-  log: (l) => console.error('[oauth]', l),
-})
+// One set of per-account state, built on demand. A real gateway hands each
+// request to whichever account is free; this proxy has to do the same, because
+// a session pinned to one account stops dead the moment that account reaches
+// its usage limit and reports 429 for every turn after it (2026-12-21: the
+// pinned account had `resetsAt` in the quota file and the whole run failed
+// fast for 263 minutes while 88 other accounts sat at 0 minutes used).
+const accounts = new Map() // account key -> { backend, native }
+const accountState = (key) => {
+  let a = accounts.get(key)
+  if (a) return a
+  const backend = createDirectBackend({
+    load: () => oauthStore.get(key),
+    persist: (s) => oauthStore.set(key, s),
+    deviceId: oauthDeviceId(oauthStore, key),
+    log: (l) => console.error('[oauth]', l),
+  })
+  // Native device-tool bridge (opt out with NATIVE=0). It falls back to the
+  // plugin's own text-convention handler when the request has no client tools.
+  const native = process.env.NATIVE === '0' ? null : createNativeBridge({
+    backend,
+    sessions,
+    identity: 'aws-quick-isolated-test',
+    getUser: async () => {
+      const s = oauthStore.get(key) || {}
+      return { name: s.display_name || '', email: s.email || '', role: s.user_info?.role || '' }
+    },
+    log: (l) => console.error(`[native ${key.slice(6, 12)}]`, l),
+  })
+  a = { backend, native }
+  accounts.set(key, a)
+  return a
+}
+// The account for a request: QUICK_ACCOUNT_KEY pins one; x-account picks one
+// per request; otherwise the first saved session, as before.
+const accountFor = (req) => {
+  const h = req.headers['x-account']
+  if (typeof h === 'string' && h.trim()) {
+    const k = h.trim()
+    if (oauthStore.get(k)) return k
+  }
+  return process.env.QUICK_ACCOUNT_KEY || keys[0]
+}
 
 const sessions = createThreadStore({ ttlMs: SESSION_DEFAULTS.ttlMs, max: SESSION_DEFAULTS.max })
 const options = { identity: 'aws-quick-isolated-test' }
-// Native device-tool bridge (opt out with NATIVE=0). It falls back to the
-// plugin's own text-convention handler when the request has no client tools.
-const native = process.env.NATIVE === '0' ? null : createNativeBridge({
-  backend,
-  sessions,
-  identity: 'aws-quick-isolated-test',
-  getUser: async () => {
-    const s = oauthStore.get(accountKey) || {}
-    return { name: s.display_name || '', email: s.email || '', role: s.user_info?.role || '' }
-  },
-  log: (l) => console.error('[native]', l),
-})
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, async () => { await native?.close().catch(() => {}); process.exit(0) })
+  process.on(sig, async () => {
+    await Promise.allSettled([...accounts.values()].map((a) => a.native?.close().catch(() => {})))
+    process.exit(0)
+  })
 }
 
 createServer(async (req, res) => {
@@ -118,6 +143,8 @@ createServer(async (req, res) => {
         // Claude Code puts its session id there (metadata.user_id).
         if (!sk) sk = sessionKeyFromBody(body)
         if (sk) b = { ...b, sessionKey: String(sk) }
+        const key = accountFor(req)
+        const { backend, native } = accountState(key)
         const args = {
           body: b,
           outpostMgr: { ensure: () => backend.ensure() },
