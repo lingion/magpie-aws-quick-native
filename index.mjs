@@ -83,6 +83,18 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       deviceId: () => oauthDeviceId(createOAuthStore({ dir: opts.sessionDir }), key)(),
       surfaceType: opts.surfaceType,
       appVersion: opts.appVersion,
+      // Device slot leases scoped like every other piece of local state here
+      // (the session file, the oauth store): without this they fell back to
+      // slot-lease.mjs's own default, one fixed path under the machine's
+      // temp dir shared by every installation regardless of sessionDir. Two
+      // installations (or, live, two test runs reusing the same identity key
+      // and device id fixture) then leased from the same table and could
+      // take each other's slots — within one real installation sessionDir is
+      // the same across a plugin update's old and new host, so this keeps
+      // the slot table shared exactly where it must be, and separates it
+      // everywhere else (reproduced 2026-12-22: a second, unrelated test run
+      // found slot 0 already leased and opened on slot 1 instead).
+      slotDir: opts.sessionDir ? path.join(opts.sessionDir, 'slots') : undefined,
       // Hosts pass options as plain JSON, so opts.log is usually absent.
       // Default to stderr: the magpie host pipes plugin stderr into its log,
       // which is where priming outcomes and setup failures must be visible.
