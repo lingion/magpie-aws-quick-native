@@ -67,3 +67,24 @@ test('one thread named by two session ids reports both holders', () => {
   assert.deepEqual([...holders].sort(), ['sid-1', 'sid-2'])
   assert.equal(threadBelongsTo(store, 'thread-a', 'sid-1'), false, 'a thread two sessions name is not either one\'s alone')
 })
+
+test('the session id survives a restart: a reloaded record still refuses the other session', async () => {
+  // The host restarts dozens of times a day (every plugin update), and the
+  // store is a file. A record reloaded without its session id looks like one
+  // written before the field existed, which is taken on trust — the check
+  // would be gone after the first restart, and two sessions could share a
+  // thread again (2026-12-22, the failure this field exists to stop).
+  const { mkdtempSync } = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'thread-ownership-'))
+  const file = path.join(dir, 'threads.json')
+  const first = createSessionStore({ file })
+  bindSessionThread(first, ['sess:scope:sid-1'], 'sid-1', rec('thread-a', 'sid-1'))
+  // The file write is debounced by 200 ms (sessions.mjs persist); wait for it
+  // so the "restart" reads what the first store wrote.
+  await new Promise((r) => setTimeout(r, 400))
+  const second = createSessionStore({ file })
+  assert.equal(threadBelongsTo(second, 'thread-a', 'sid-1'), true, 'the owner may continue it after a restart')
+  assert.equal(threadBelongsTo(second, 'thread-a', 'sid-2'), false, 'another session may not continue it after a restart')
+})
