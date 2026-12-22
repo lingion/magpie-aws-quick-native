@@ -190,10 +190,13 @@ test('a thread waiting on a tool result keeps its device: its slot is never take
     }
     assert.equal(h.bridge.deviceCount, 5, 'five threads are waiting for tool results')
 
-    // The sixth request cannot get a slot. Whether it is refused with a 5xx or
-    // handed to the text path is the caller's business; what matters here is
-    // that nothing was evicted to make room for it.
-    await h.bridge.handle(request('request 5', [tool('Read')]))
+    // The sixth request cannot get a slot, and nothing is evicted to make room
+    // for it. The answer is 429: the text-convention path would send the same
+    // request to this account again (with no device at all), while a 429 makes
+    // the gateway hand it to the next account.
+    const refused = await h.bridge.handle(request('request 5', [tool('Read')]))
+    assert.equal(refused.status, 429, 'a full account answers 429 so another account serves')
+    assert.equal((await refused.json()).error.type, 'rate_limit_error')
     assert.ok(h.logs.some((l) => l.includes('too many threads awaiting tool results')), 'the refusal names the reason')
     assert.deepEqual(h.unregistered(), [], 'no waiting thread lost its device')
     assert.equal(h.bridge.deviceCount, 5, 'the five waiting threads kept their devices')
