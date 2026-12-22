@@ -1,12 +1,13 @@
 // Regression checks for device slots, thread reuse and tool-list changes.
 //
 // Amazon Quick allows five connections per account, so the bridge keeps at most
-// four devices open. A real Codex run adds three tools between its first and
+// five devices open (the sixth request is refused so the gateway can move it
+// to another account). A real Codex run adds three tools between its first and
 // second request. The thread is kept: the device is re-registered in place with
 // the new list and the skill is primed again, because releasing the thread and
 // replaying its history into a new one is what the model reads as a forwarded
 // record (live 2026-12-20, Claude Code). A thread nobody continues must still
-// release its device at once, or four of them exhaust the account's slots.
+// release its device at once, or five of them exhaust the account's slots.
 // The release test drives the bridge's own idle timer; the seam is opt-in.
 process.env.NATIVE_TEST_SEAM = '1'
 
@@ -173,28 +174,29 @@ test('a thread whose tool set changed while it waits for a result keeps its devi
 // can retry costs one turn; an evicted device costs the call the user is
 // waiting on, and the replayed history that follows is what the model then
 // calls somebody else's record.
-test('a thread waiting on a tool result keeps its device: its slot is never taken for room', { timeout: 30_000 }, async () => {
+test('a thread waiting on a tool result keeps its device: its slot is never taken for room', { timeout: 40_000 }, async () => {
   const h = harness()
   // The capacity retries sleep real milliseconds and their timers are unref'd;
   // without a live timer the loop can drain before the refusal lands.
   const keep = setInterval(() => {}, 1000)
   try {
-    // Four conversations each stop at an outstanding tool call and are never
-    // continued, the shape of a client that gives up on a turn.
-    for (let i = 0; i < 4; i++) {
+    // Five conversations each stop at an outstanding tool call and are never
+    // continued, the shape of a client that gives up on a turn. Five is the
+    // account's whole connection allowance.
+    for (let i = 0; i < 5; i++) {
       const pending = h.bridge.handle(request(`request ${i}`, [tool('Read')]))
       await h.serve(i, { call: { id: `call-${i}` } })
       assert.ok(await pending, `request ${i} was served`)
     }
-    assert.equal(h.bridge.deviceCount, 4, 'four threads are waiting for tool results')
+    assert.equal(h.bridge.deviceCount, 5, 'five threads are waiting for tool results')
 
-    // The fifth request cannot get a slot. Whether it is refused with a 5xx or
+    // The sixth request cannot get a slot. Whether it is refused with a 5xx or
     // handed to the text path is the caller's business; what matters here is
     // that nothing was evicted to make room for it.
-    await h.bridge.handle(request('request 4', [tool('Read')]))
+    await h.bridge.handle(request('request 5', [tool('Read')]))
     assert.ok(h.logs.some((l) => l.includes('too many threads awaiting tool results')), 'the refusal names the reason')
     assert.deepEqual(h.unregistered(), [], 'no waiting thread lost its device')
-    assert.equal(h.bridge.deviceCount, 4, 'the four waiting threads kept their devices')
+    assert.equal(h.bridge.deviceCount, 5, 'the five waiting threads kept their devices')
   } finally {
     clearInterval(keep)
     await h.bridge.close().catch(() => {})
@@ -251,21 +253,21 @@ test('an idle thread keeps itself when the tool set changes: the device is re-re
   }
 })
 
-test('a call nobody answered for twenty minutes gives its slot back; the next request is served', { timeout: 30_000 }, async () => {
+test('a call nobody answered for twenty minutes gives its slot back; the next request is served', { timeout: 40_000 }, async () => {
   // A client that cancels or crashes after its tool call leaves the call
-  // outstanding forever. Quick allows five connections per account, so four
+  // outstanding forever. Quick allows five connections per account, so five
   // such threads would keep the account from serving anything else until the
   // host restarts. The device is released once its oldest pending call is past
   // the limit, and the conversation goes on in a thread of its own.
   const h = harness()
   const keep = setInterval(() => {}, 1000)
   try {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const pending = h.bridge.handle(request(`request ${i}`, [tool('Read')]))
       await h.serve(i, { call: { id: `call-${i}` } })
       assert.ok(await pending, `request ${i} was served`)
     }
-    assert.equal(h.bridge.deviceCount, 4, 'four threads are waiting for tool results')
+    assert.equal(h.bridge.deviceCount, 5, 'five threads are waiting for tool results')
 
     // The idle timer fires fifteen minutes after the last use and finds the
     // calls younger than the limit: the devices stay. Twenty-five minutes
@@ -275,11 +277,11 @@ test('a call nobody answered for twenty minutes gives its slot back; the next re
     for (const d of devices) await h.bridge._internals.idleClose(d)
     assert.ok(h.logs.some((l) => l.includes('waited 25 min for 1 tool result(s)')), 'the release says why')
     assert.equal(h.bridge.deviceCount, 0, 'every abandoned thread released its device')
-    assert.equal(h.unregistered().length, 4, 'every abandoned device was unregistered')
+    assert.equal(h.unregistered().length, 5, 'every abandoned device was unregistered')
 
     // The account serves a new conversation again.
     const next = h.bridge.handle(request('a new conversation', [tool('Read')]))
-    await h.serve(4, {})
+    await h.serve(5, {})
     const reply = (await (await next).json()).choices[0].message
     assert.equal(reply.tool_calls ?? null, null, 'the new request was answered')
   } finally {
