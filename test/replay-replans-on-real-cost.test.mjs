@@ -13,7 +13,20 @@
 // really slower.
 import test from 'node:test'
 
-process.env.AWS_QUICK_SEED_TOTAL_MS = '14000'
+// Both tests in this file share this one module-level budget: the first
+// needs it comfortably large enough that measuring a slow priming turn still
+// fits all 10 real turns (14000 left only 20% headroom over the 10 needed —
+// a slower event loop under a full `npm test` run, other files' timers
+// competing for the same process, was enough to make the initial estimate
+// dip under 10 and drop the oldest turn: flaky here, never when this file
+// runs alone, reproduced 2026-12-22); the second needs it small enough,
+// against the same 900 ms priming turn, that the initial plan still comes in
+// under its 40 real turns so a drop still happens. 36000 clears the first
+// with wide margin (needs the measured priming turn over 3x its nominal cost
+// before 10 turns would no longer fit) while the second's margin only grows
+// under load, never shrinks: a slow run measures the priming turn as even
+// slower, which can only lower the initial estimate, never raise it past 40.
+process.env.AWS_QUICK_SEED_TOTAL_MS = '36000'
 import assert from 'node:assert/strict'
 const { createNativeBridge } = await import('../lib/native.mjs')
 const { createSessionStore } = await import('../lib/sessions.mjs')
