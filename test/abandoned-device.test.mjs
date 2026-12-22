@@ -198,6 +198,10 @@ test('a thread waiting on a tool result keeps its device: its slot is never take
     assert.equal(refused.status, 429, 'a full account answers 429 so another account serves')
     assert.equal((await refused.json()).error.type, 'rate_limit_error')
     assert.ok(h.logs.some((l) => l.includes('too many threads awaiting tool results')), 'the refusal names the reason')
+    // No wait: all five devices are still waiting on a tool result, which
+    // cannot clear in a second or two, and waiting only delayed the move (a
+    // sixth concurrent session sat 3.7 s before the 429, live 2026-12-22).
+    assert.ok(!h.logs.some((l) => /waiting \d+ ms before trying native setup again/.test(l)), 'this installation\'s own full capacity answers at once')
     assert.deepEqual(h.unregistered(), [], 'no waiting thread lost its device')
     assert.equal(h.bridge.deviceCount, 5, 'the five waiting threads kept their devices')
   } finally {
