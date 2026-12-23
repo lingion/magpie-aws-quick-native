@@ -66,3 +66,53 @@ test('a conversation without a hand-off is left alone', () => {
   assert.equal(splitCompactionHandoff([]), null)
   assert.equal(splitCompactionHandoff(undefined), null)
 })
+
+// The client can put the user's next request into the hand-off's own message:
+// as a part of its own, or in the same text behind the closing sentences
+// (Claude Code, a question typed while it compacted). Cut to the end of the
+// message, the request was gone and the model was told to go on with old work.
+const NOTES_ONLY = HANDOFF.slice(0, HANDOFF.indexOf('If you need specific details'))
+const part = (text) => ({ type: 'text', text })
+const said = (r) => r.convo.map((m) => typeof m.content === 'string' ? m.content : m.content.map((p) => p.text ?? `[${p.type}]`).join('|'))
+
+test('a request behind the closing sentences stays the request', () => {
+  for (const content of [`${HANDOFF}\nnow fix the parser`, [part(`${HANDOFF}\nnow fix the parser`)]]) {
+    const r = splitCompactionHandoff([{ role: 'user', content }])
+    assert.deepEqual(said(r).map((t) => t.trim()), ['now fix the parser'])
+    assert.match(r.context, /745 test files/)
+    assert.ok(!r.context.includes('fix the parser'))
+    assert.match(r.transcript, /agent-1/)
+  }
+})
+
+test('a request in a part of its own stays the request, images included', () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }
+  for (const head of [HANDOFF, NOTES_ONLY]) {
+    const r = splitCompactionHandoff([{ role: 'user', content: [part(head), part('now fix the parser'), image] }])
+    assert.deepEqual(said(r), ['now fix the parser|[image]'])
+    assert.match(r.context, /745 test files/)
+    assert.ok(!r.context.includes('fix the parser'))
+  }
+  assert.deepEqual(said(splitCompactionHandoff([{ role: 'user', content: [part(HANDOFF), image] }])), ['[image]'])
+})
+
+test('closing sentences in a part of their own belong to the hand-off', () => {
+  const r = splitCompactionHandoff([{ role: 'user', content: [part(NOTES_ONLY), part(HANDOFF.slice(NOTES_ONLY.length))] }])
+  assert.match(r.transcript, /agent-1/)
+  assert.equal(r.convo.length, 1)
+  assert.match(r.convo[0].content, /^Continue the work/)
+})
+
+test('notes in the part after the opening sentence are still the notes', () => {
+  const [opening, ...body] = NOTES_ONLY.split('\n\n')
+  const r = splitCompactionHandoff([{ role: 'user', content: [part(opening), part(body.join('\n\n'))] }])
+  assert.match(r.context, /745 test files/)
+  assert.match(r.convo[0].content, /^Continue the work/)
+})
+
+test('a summary that quotes a closing sentence is not cut there', () => {
+  const quoted = HANDOFF.replace('The audit found', 'Continue the conversation from where it left off without asking was quoted here.\nThe audit found')
+  const r = splitCompactionHandoff([{ role: 'user', content: quoted }])
+  assert.match(r.context, /745 test files/)
+  assert.match(r.convo[0].content, /^Continue the work/)
+})
