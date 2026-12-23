@@ -159,3 +159,64 @@ test('a new thread gets the whole conversation in one message after the priming 
     h.restore()
   }
 })
+
+test('a history that fits is handed over uncut', () => {
+  const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n')
+  const text = workLog([user(`TASK ${long}`), said('', [call('c1', 'Read', { file_path: '/a' })]), result('c1', long), said(`REPORT ${long}`), user('next')], { maxBytes: 45_000, measure: escapedBytes })
+  assert.equal(text.split(long).length - 1, 3)
+  assert.ok(escapedBytes(text) <= 45_000)
+})
+
+test('several unanswered results share the room and all of them are there', () => {
+  const calls = Array.from({ length: 6 }, (_, i) => call(`c${i}`, 'Read', { file_path: `/p/${i}` }))
+  const text = workLog([user('compare them'), said('', calls), ...calls.map((c, i) => result(c.id, `HEAD-${i} ${'"q"\n'.repeat(5000)} TAIL-${i}`))], { maxBytes: 30_000, measure: escapedBytes })
+  assert.ok(escapedBytes(text) <= 30_000)
+  assert.ok(escapedBytes(text) > 25_000)
+  for (let i = 0; i < 6; i++) for (const s of [`HEAD-${i}`, `TAIL-${i}`]) assert.ok(text.includes(s), s)
+})
+
+test('every size and shape of history stays inside its limit', () => {
+  const pieces = ['plain words ', '"\\\n\t', '中文，', '😀']
+  for (let seed = 1; seed < 400; seed++) {
+    let n = seed
+    const rnd = (m) => { n = (n * 48271) % 2147483647; return n % m }
+    const body = () => pieces[rnd(4)].repeat(rnd(rnd(3) ? 200 : 6000))
+    const convo = [user(body())]
+    for (let i = rnd(30); i > 0; i--) {
+      if (rnd(3)) { const c = call(`c${i}`, 'Read', { p: body().slice(0, 300) }); convo.push(said(body(), [c]), result(c.id, body())) } else convo.push(said(body()), user(body()))
+    }
+    if (rnd(2)) {
+      const calls = Array.from({ length: 1 + rnd(rnd(4) ? 5 : 80) }, (_, i) => call(`z${i}`, 'Read', {}))
+      convo.push(said('', calls), ...calls.map((c) => result(c.id, body())))
+    }
+    const maxBytes = 8192 + rnd(40_000)
+    const size = escapedBytes(workLog(convo, { maxBytes, measure: escapedBytes }))
+    assert.ok(size <= maxBytes, `seed ${seed}: ${size} > ${maxBytes}`)
+  }
+})
+
+test('the client instruction file is not squeezed out by the log', { timeout: 60_000 }, async () => {
+  const h = harness()
+  try {
+    const rules = Array.from({ length: 640 }, (_, i) => `- rule ${i}: keep "names" short here`).join('\n')
+    const opening = `<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# claudeMd\nContents of /p/CLAUDE.md (project instructions, checked into the codebase):\n\n${rules}\n</system-reminder>`
+    const messages = [{ role: 'system', content: `You are a coding agent. ${'base '.repeat(4000)}` }, { role: 'user', content: [{ type: 'text', text: opening }, { type: 'text', text: 'OPENING TASK' }] }]
+    for (let i = 0; i < 40; i++) messages.push(said(`reply-${i} ${'x'.repeat(1500)}`), user(`request-${i}`))
+    const pending = h.bridge.handle({ model: 'smart', stream: false, tools: Array.from({ length: 60 }, (_, i) => tool(`Tool${i}`)), messages }, { sessionKey: 'sess-rules' })
+    const ws = await until(() => FakeSocket.open[0], 'socket')
+    const tid = (await until(() => ws.userMessages()[0], 'the priming turn')).thread_id
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const sent = await until(() => ws.userMessages()[1], 'the request')
+    const kept = sent.custom_prompt.match(/- rule \d+:/g).length
+    assert.equal(kept, 640)
+    assert.ok(sent.text.includes('request-39'))
+    assert.ok(sent.text.includes('reply-39'))
+    assert.ok(frameBytes(tid, sent) <= UPSTREAM_TEXT_LIMIT)
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await pending
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
