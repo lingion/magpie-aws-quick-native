@@ -28,6 +28,15 @@
 
 ---
 
+## Listing status
+
+magpie's Plugins page shows this plugin under "Unofficial, on GitHub" and says nobody has reviewed it. The history is:
+
+- On 11 December 2026, magpie's maintainer reviewed and tested version 0.1.3, then added it to the official plugin list ([PR 2307](https://github.com/magpie-community/plugins/pull/2307) has the full review).
+- On 19 December 2026 (UTC+8), the official list was limited to plugins magpie maintains itself. All 81 plugins kept in their authors' own repositories were removed, including this one ([announcement](https://github.com/magpie-community/plugins/issues/2727)).
+
+magpie has not reviewed any version after 0.1.3. This plugin uses your Amazon Quick sign-in and handles your requests, so feel free to read the source before installing.
+
 ## What is magpie-aws-quick-native?
 
 Quick's protocol has no channel for tools the caller executes. The upstream
