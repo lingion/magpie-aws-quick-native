@@ -1,113 +1,104 @@
-// The event dump (AWS_QUICK_EVENT_DUMP) writes whole tool frames so a live
-// failure can be read back, and those frames carry what the client's Bash and
-// Read touched: tokens, keys, credentials. Nothing secret may reach the file.
+// The event dump (AWS_QUICK_EVENT_DUMP) records the course of events for
+// reading a live failure back. Its frames carry what the client's Bash and
+// Read touched, so nothing out of a call, a result or an answer may reach the
+// file, whatever it looks like: only protocol fields are written out.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { scrub, dumpValue, dumpFrame } from '../lib/scrub.mjs'
+import { dumpValue, dumpFrame } from '../lib/scrub.mjs'
 
-const secrets = {
-  'an OpenAI-shaped key': 'sk-proj-abcdefghijklmnopqrstuvwxyz012345',
-  'an AWS key id': 'AKIAIOSFODNN7EXAMPLE',
-  'a GitHub token': 'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
-  'a bearer header': 'Bearer abcdefghijklmnopqrstuvwxyz.0123456789',
-  'a JSON web token': 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
+// Made-up values. Most have no shape a rule could know.
+const SECRETS = {
+  'a plain word': 'hunterplain',
+  'a phrase': 'correct horse battery staple',
+  'a short value': 'zq9x',
+  'a line after its name': 'password:\nhunterplain',
+  'a Chinese label': '密码是 hunterplain',
+  'a positional command secret': 'redis-cli -a hunterplain ping',
+  'nested JSON': JSON.stringify({ a: { password: JSON.stringify({ v: 'hunterplain' }) } }),
+  'a key in base64': 'aHVudGVycGxhaW4=',
+  'an address': 'postgres://admin:hunterplain@db.test/app',
+}
+const TYPES = ['tool_start', 'tool_arguments', 'tool_result', 'permission_request', 'message_complete', 'text_delta', 'something_new']
+const FIELDS = ['arguments', 'input', 'output', 'result', 'content', 'params', 'request_body', 'text', 'delta', 'error', 'message', 'unknown_field']
+
+const absent = (out, value) => {
+  for (const word of value.split(/[^\w=]+/).filter((w) => /hunter|horse|staple|zq9x|aHVu/.test(w))) assert.ok(!out.includes(word), `"${word}" survived: ${out}`)
 }
 
-for (const [what, value] of Object.entries(secrets)) {
-  test(`${what} is not written to the dump`, () => {
-    const out = dumpValue({ tool_arguments: { command: `curl -H 'x: ${value}' https://example.test` } })
-    assert.ok(!out.includes(value), `the value survived: ${out}`)
-    assert.ok(out.includes('<redacted>'))
+for (const [what, value] of Object.entries(SECRETS)) {
+  test(`not written: ${what}`, () => {
+    for (const type of TYPES) {
+      for (const field of FIELDS) {
+        const shapes = [value, { command: value }, JSON.stringify({ command: value }), [value], [{ type: 'text', name: value, text: value, id: value }], { env: { [value]: 1 } }]
+        for (const v of shapes) absent(dumpFrame('thread-12345', { type, payload: { [field]: v } }), value)
+      }
+    }
+    absent(dumpValue({ type: 'PERMISSION_REPLY', event: { request_body: { command: value }, params: value }, reply: { params: value } }), value)
   })
 }
 
-test('a named credential field is cut', () => {
-  const out = scrub(JSON.stringify({ api_key: 'abcd1234efgh5678', password: 'hunter2hunter2' }))
-  assert.ok(!out.includes('abcd1234efgh5678'))
-  assert.ok(!out.includes('hunter2hunter2'))
+// A parameter's own name comes from the tool's schema and is kept.
+test('a number or a name inside a call is not written either', () => {
+  const out = dumpFrame('t', { type: 'tool_start', payload: { arguments: { pin: 48213377, name: 'hunterplain', id: 'hunterplain', status: 'hunterplain' } } })
+  assert.ok(!out.includes('48213377'))
+  assert.ok(!out.includes('hunterplain'))
 })
 
-test('ordinary tool output is kept, only capped', () => {
-  const text = 'a'.repeat(5000)
-  assert.equal(dumpValue({ result: text }).length, 2000)
-  assert.equal(dumpValue({ ok: 'README-OK' }), '{"ok":"README-OK"}')
+test('the protocol fields that tell the course of events stay readable', () => {
+  const start = JSON.parse(dumpFrame('thread-12345', { type: 'tool_start', payload: { tool_name: 'Bash', tool_call_id: 'call_1', arguments: '{"command":"ls -la","timeout":5}' } }))
+  assert.equal(start.type, 'tool_start')
+  assert.equal(start.thread, 'thread-1')
+  assert.deepEqual(start.keys, ['tool_name', 'tool_call_id', 'arguments'])
+  assert.deepEqual(start.event, { tool_name: 'Bash', tool_call_id: 'call_1', arguments: { command: '<6 chars>', timeout: '<number>' } })
+  const ask = JSON.parse(dumpValue({
+    at: 1, type: 'PERMISSION_REPLY', thread: 'thread-1',
+    event: { request_id: 'r1', connectorId: 'c1', available_scopes: ['ALLOW_ONCE'], request_body: { command: 'ls' } },
+    reply: { type: 'tool_approval', scope: 'ALLOW_ONCE', params: '{"command":"ls"}' },
+  }))
+  assert.equal(ask.event.request_id, 'r1')
+  assert.deepEqual(ask.event.available_scopes, ['ALLOW_ONCE'])
+  assert.deepEqual(ask.event.request_body, { command: '<2 chars>' })
+  assert.deepEqual(ask.reply, { type: 'tool_approval', scope: 'ALLOW_ONCE', params: { command: '<2 chars>' } })
 })
 
-// Every value below is made up. HIDE marks what must not reach the file; none
-// of them has a shape of its own, so only the name next to it gives it away.
-const HIDE = 'correct horse/battery+staple'
-const WORD = 'hunter2-plain'
-const hidden = (what, value, secret) => test(`hidden: ${what}`, () => {
-  const out = dumpValue(value)
-  for (const part of secret.split(/[ /+]/)) assert.ok(!out.includes(part), `"${part}" survived: ${out}`)
+test('streamed text is recorded by its length', () => {
+  assert.equal(JSON.parse(dumpFrame('t', { type: 'text_delta', payload: { delta: 'abcde' } })).chars, 5)
 })
 
-// Call arguments often travel as a JSON string inside the frame, and a request
-// body inside a command is a JSON string inside that.
-const wrap = (v, times) => { let out = v; for (let i = 0; i < times; i++) out = JSON.stringify(out); return out }
-for (const depth of [1, 2, 3]) {
-  hidden(`a password in arguments encoded ${depth} time(s)`, { arguments: wrap({ password: HIDE }, depth) }, HIDE)
-  hidden(`a password in a body encoded ${depth} time(s) inside a command`, { arguments: { command: `curl -d ${wrap({ user: 'a', password: HIDE }, depth)} https://example.test` } }, HIDE)
-  hidden(`encoded arguments cut off in the middle, depth ${depth}`, { arguments: wrap({ a: 1, password: HIDE }, depth).slice(0, -4) }, HIDE.slice(0, -4))
-}
-hidden('a value with an escaped quote in it', { arguments: `x ${JSON.stringify({ password: `ab"${WORD}` })}` }, WORD)
-hidden('a short password', { arguments: '{"password":"zq9"}' }, 'zq9')
-hidden('a numeric password', { password: 48213377 }, '48213377')
-hidden('everything under a credentials field', { credentials: { user: 'root', list: [WORD] } }, WORD)
-for (const name of ['accessToken', 'clientSecret', 'AWS_SECRET_ACCESS_KEY', 'DB_PASSWORD', 'x-api-key', 'privateKey', 'Set-Cookie', 'auth']) {
-  hidden(`the field ${name}`, { [name]: HIDE }, HIDE)
-  hidden(`${name} in a quoted assignment`, { command: `export ${name}="${HIDE}"` }, HIDE)
-  hidden(`${name} in a config line`, { result: `host: a\n${name}: ${HIDE}\nport: 1` }, HIDE)
-}
-hidden('a name and value pair', { env: [{ name: 'API_TOKEN', value: HIDE }] }, HIDE)
-hidden('a list of command words', { argv: ['login', '--password', HIDE] }, HIDE)
-hidden('a command option', { command: `tool --db-password ${WORD} --verbose` }, WORD)
-hidden('a quoted command option', { command: `tool --token '${HIDE}'` }, HIDE)
-hidden('curl user and password', { command: `curl -u admin:${WORD} https://example.test` }, WORD)
-hidden('a password in an address', { command: `psql postgres://admin:${WORD}@db.test/app` }, WORD)
-hidden('a basic authorization header', { command: 'curl -H "Authorization: Basic YWRtaW46aHVudGVyMg=="' }, 'YWRtaW46aHVudGVyMg')
-hidden('a netrc line', { result: `machine a.test login me password ${WORD}` }, WORD)
-hidden('an XML element', { result: `<password>${HIDE}</password>` }, HIDE)
-hidden('a private key', { result: '-----BEGIN RSA PRIVATE KEY-----\nMIIEabcdef\nzzTOPzz\n-----END RSA PRIVATE KEY-----' }, 'MIIEabcdef zzTOPzz')
-hidden('a private key cut off before its end', { result: '-----BEGIN PRIVATE KEY-----\nMIIEabcdef\nzzTOP' }, 'MIIEabcdef zzTOP')
-
-test('text around a hidden value stays readable', () => {
-  const out = dumpValue({ tool_name: 'Bash', arguments: JSON.stringify({ command: 'ls -la /srv', password: HIDE, timeout: 5 }) })
-  for (const kept of ['Bash', 'ls -la /srv', 'timeout']) assert.ok(out.includes(kept), out)
-})
-
-test('counts of tokens and ordinary errors are not hidden', () => {
-  for (const v of [{ usage: { input_tokens: 1234, max_tokens: 99 } }, { error: 'invalid token provided', status: 401 }, { cwd: '/a', command: 'PWD=/srv ls' }]) {
-    assert.equal(dumpValue(v), JSON.stringify(v))
+test('an upstream error stays readable, without what it quotes', () => {
+  const read = (message) => JSON.parse(dumpFrame('t', { type: 'error', payload: { code: 'E_AUTH', status: 401, message } })).event
+  assert.deepEqual(read('Failed to save permission decision. Please try again.'), { code: 'E_AUTH', status: 401, message: 'Failed to save permission decision. Please try again.' })
+  assert.equal(read('invalid token provided').message, 'invalid token provided')
+  for (const text of ['bad value "hunterplain" given', 'bad value "hunterplain', 'token=hunterplain', 'password: hunterplain', 'key sk-proj-abcdefghijhunterplain', 'at https://a:hunterplain@b.test', 'Authorization: Basic hunterplain', 'cannot use hunterplain2024']) {
+    assert.ok(!read(text).message.includes('hunterplain'), read(text).message)
   }
+  assert.equal(JSON.parse(dumpFrame('t', { type: 'error', payload: { error: { message: 'Too many requests', code: 'throttled' } } })).event.error.message, 'Too many requests')
 })
 
-test('a frame of streamed text is recorded by length: a secret split over frames has no shape to find', () => {
-  const lines = ['sk-pr', 'oj-abcdefgh', 'ijklmnopqrst'].map((delta) => dumpFrame('thread-12345', { type: 'text_delta', payload: { delta } }))
-  for (const [i, part] of ['sk-pr', 'oj-abcdefgh', 'ijklmnopqrst'].entries()) {
-    assert.ok(!lines[i].includes(part), lines[i])
-    assert.equal(JSON.parse(lines[i]).chars, part.length)
+test('a secret in a protocol field is not taken for an identifier', () => {
+  for (const id of ['sk-proj-abcdefghijklmnopqrstuvwxyz012345', 'AKIAIOSFODNN7EXAMPLE', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'two words']) {
+    assert.ok(!dumpFrame('t', { type: 'tool_start', payload: { request_id: id } }).includes(id))
   }
-  assert.ok(!dumpFrame('t', { type: 'tool_arguments', payload: { delta: WORD } }).includes(WORD))
+  assert.ok(!dumpFrame('t', { type: 'tool_start', payload: { access_token_id: 'hunterplain' } }).includes('hunterplain'))
 })
 
-test('the text of a whole message is cleaned before it is cut to a preview', () => {
-  const text = `${'a'.repeat(185)} ghp_abcdefghijklmnopqrstuvwxyz0123456789`
-  const out = dumpFrame('t', { type: 'message_complete', payload: { text } })
-  assert.ok(!out.includes('ghp_'), out)
-  assert.ok(out.includes('aaaa'))
-})
-
-test('a large result is cleaned quickly', () => {
-  for (const unit of ['a', 'token', '"', '\\', 'token=', '{"a":', 'eyJ', '://a:', '--token ', '-----BEGIN PRIVATE KEY-----', 'mysql ', '<token>', 'password: ']) {
+test('a large frame is written quickly and stays short', () => {
+  for (const unit of ['a', ' ', '"', '\\', 'token=', '{"a":', '[', 'eyJ', '://a:', '-----BEGIN PRIVATE KEY-----', 'password: ']) {
+    const text = unit.repeat(Math.ceil(300_000 / unit.length))
     const t = Date.now()
-    dumpValue({ result: unit.repeat(Math.ceil(300_000 / unit.length)) })
-    assert.ok(Date.now() - t < 1500, `${unit}: ${Date.now() - t} ms`)
+    for (const type of ['tool_result', 'error']) assert.ok(dumpFrame('t', { type, payload: { message: text, arguments: text, request_id: text } }).length <= 2000)
+    assert.ok(Date.now() - t < 500, `${unit}: ${Date.now() - t} ms`)
   }
+  assert.ok(dumpValue({ event: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, i])) }).length <= 2000)
 })
 
-test('what cannot be read is not written raw', () => {
-  const loop = { password: WORD }
+test('odd values do not stop the dump', () => {
+  const loop = { password: 'hunterplain' }
   loop.self = loop
-  assert.ok(!dumpValue(loop).includes(WORD))
+  loop.event = loop
+  const odd = { get bad() { throw new Error('hunterplain') } }
+  for (const v of [loop, odd, null, undefined, 'hunterplain', 5n, { event: { big: 5n, bytes: Buffer.from('hunterplain') } }]) {
+    assert.ok(!dumpValue(v).includes('hunterplain'))
+  }
+  assert.equal(typeof dumpFrame(undefined, undefined), 'string')
 })
