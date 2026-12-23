@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createNativeBridge, reboundText, callOf } from '../lib/native.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
-import { byteLen } from '../lib/translate.mjs'
+import { byteLen, frameBytes, UPSTREAM_TEXT_LIMIT } from '../lib/translate.mjs'
 
 async function until(fn, what, ms = 10_000) {
   const end = Date.now() + ms
@@ -176,3 +176,58 @@ test('reboundText keeps small outputs and the question whole and fits the room',
   assert.match(reboundText([{ text: '' }]), /\(no output\)/)
   assert.deepEqual(callOf([{ role: 'assistant', tool_calls: [{ id: 'q', function: { name: 'n', arguments: '{}' } }] }], 'q'), { name: 'n', args: '{}' })
 })
+
+test('outputs full of quotes, tabs and newlines fit the frame together with long client instructions', { timeout: 60_000 }, async (t) => {
+  const outputs = {
+    json: () => JSON.stringify(Array.from({ length: 4000 }, (_, k) => ({ id: k, name: `f${k}`, ok: 'y' }))),
+    'json in json': () => JSON.stringify({ o: JSON.stringify(Array.from({ length: 4000 }, (_, k) => ({ id: k, name: `f${k}` }))) }),
+    'tabbed code': () => '\t\tif (a === "b") {\n\t\t\treturn "c"\n\t\t}\n'.repeat(1000),
+    'three, a small one in the middle': (i) => (i === 1 ? 'SMALL-RESULT' : JSON.stringify({ o: '"\\\n'.repeat(20_000) })),
+  }
+  const rules = { role: 'system', content: `You are a coding agent. ${'Follow the house rule number nine. '.repeat(1200)}` }
+  for (const [name, output] of Object.entries(outputs)) {
+    await t.test(name, scene(async (s) => {
+      const { reply, tid, next, socket } = await s.callThenRestart(name.startsWith('three') ? 3 : 1)
+      const pending = s.request(next, [rules, start[1], reply, ...results(reply, output)])
+      const { sent } = await s.finish(await socket(), pending)
+      assert.ok(frameBytes(tid, sent.payload) <= UPSTREAM_TEXT_LIMIT, String(frameBytes(tid, sent.payload)))
+      assert.equal(sent.payload.text.match(/\[End of result\]/g).length, reply.tool_calls.length)
+      assert.match(sent.payload.custom_prompt, /house rule/)
+      if (reply.tool_calls.length > 1) assert.match(sent.payload.text, /SMALL-RESULT/)
+    }))
+  }
+})
+
+test('the note does not claim that a call ran', () => {
+  const text = reboundText([{ text: 'The user declined this call.', call: { name: 'Bash', args: '{}' } }])
+  assert.doesNotMatch(text, /did run|real result/)
+  assert.match(text, /has answered it/)
+})
+
+test('a result the thread had begun to answer is not sent again after a cancel', { timeout: 20_000 }, scene(async (s) => {
+  const { reply, next, socket } = await s.callThenRestart()
+  const h = [...start, reply, ...results(reply)]
+  const first = s.request(next, h)
+  const ws = await socket()
+  await s.finish(ws, first, 'answer one')
+  const h2 = [...h, { role: 'assistant', content: 'answer one' }, { role: 'user', content: 'step two' }]
+  const second = s.request(next, h2)
+  const { thread_id } = (await until(() => ws.of('user_message')[1], 'step two')).payload
+  const name = /[\w-]*quickway[\w-]*shell/i.exec(JSON.stringify(ws.frames))[0]
+  ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: 'c9', tool_name: name, arguments: {} } })
+  const asked = (await (await second).json()).choices[0].message
+  const h3 = [...h2, asked, { role: 'tool', tool_call_id: asked.tool_calls[0].id, content: 'RESULT-NINE' }]
+  const cancel = new AbortController()
+  const third = s.request(next, h3, undefined, { signal: cancel.signal })
+  await until(() => ws.of('tool_result')[0], 'the result')
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'I see' } })
+  await new Promise((r) => setTimeout(r, 50))
+  cancel.abort()
+  await third.catch(() => {})
+  const at = open.length
+  const fourth = s.request(next, [...h3, { role: 'user', content: 'do something else' }])
+  const { sent } = await s.finish(await until(() => open[at], 'a new socket'), fourth)
+  assert.equal(sent.payload.thread_id, thread_id)
+  assert.match(sent.payload.text, /do something else/)
+  assert.doesNotMatch(sent.payload.text, /RESULT-NINE/)
+}))
