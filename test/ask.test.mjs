@@ -330,8 +330,31 @@ test('Codex: a dialog that only Plan mode allows is used in Plan mode only', () 
   assert.equal(of(developer(normal)), 'request_user_input')
 })
 
-test('Codex desktop: the question tool it names without listing it is called by its plain name', async () => {
-  const messages = developer(DEFERRED)
+const PLAN = '<collaboration_mode># Plan Mode (Conversational)\n</collaboration_mode>'
+
+test('Codex desktop: outside Plan mode the choice stays in the answer, next to its findings', async () => {
+  // The desktop app names message_user in every mode and refuses the dialog in
+  // Default mode, which it does not mention in the request.
+  const normal = '<collaboration_mode># Collaboration Mode: Default\n</collaboration_mode>'
+  for (const messages of [developer(DEFERRED), developer(`${DEFERRED}\n${normal}`), developer(`${PLAN}\n${DEFERRED}\n${normal}`)]) {
+    assert.equal(askToolOf([READ], messages), null)
+    assert.equal(choiceNote([READ], messages), '')
+    const out = await readSse(await prepareAsk(body([], messages), { memo: createAskMemo() }).convert(sse([`Bug 1 is in A.swift.\n\n${card}`])))
+    assert.equal(out.calls.length, 0)
+    assert.match(out.text, /Bug 1 is in A\.swift\.[\s\S]*1\. Redis/)
+  }
+})
+
+test('after a refused dialog the model repeats its findings in the language of the conversation', async () => {
+  const memo = createAskMemo()
+  const { calls: [c] } = await readSse(await prepareAsk(body([CLIENTS.codex]), { memo }).convert(sse([card])))
+  const next = prepareAsk(body([CLIENTS.codex], back(c, '', 'request_user_input is unavailable in Default mode')), { memo })
+  assert.match(next.body.messages.at(-1).content, /same language/)
+  assert.match(next.body.messages.at(-1).content, /findings/)
+})
+
+test('Codex desktop in Plan mode: the question tool it names without listing it is called by its plain name', async () => {
+  const messages = developer(`${DEFERRED}\n${PLAN}`)
   const p = prepareAsk(body([], messages), { memo: createAskMemo() })
   const out = await readSse(await p.convert(sse([card])))
   assert.equal(out.calls[0].function.name, 'request_user_input')
