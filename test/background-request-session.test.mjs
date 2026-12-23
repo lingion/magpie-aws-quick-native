@@ -1,0 +1,156 @@
+// A client's background jobs share the chat's session id.
+//
+// Codex runs its memory extraction under the session id of the chat that
+// started it (live 2026-12-23): a request with no tools and a system text of
+// its own. Its thread was recorded under that id, and when the gateway moved
+// the chat to the account that had served the job, the user's "继续" was
+// continued on the memory-extraction thread. The model answered "```json <br>
+// ```" and the chat stopped there.
+//
+// Locks:
+//  - a chat with tools never continues a thread recorded without tools, nor
+//    the other way round;
+//  - a background request leaves the chat's own record alone;
+//  - two requests without tools share a record only under the same system text.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createNativeBridge } from '../lib/native.mjs'
+import { handleChatCompletions } from '../lib/handler.mjs'
+import { createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
+
+const tick = () => new Promise((r) => setTimeout(r, 1))
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    const v = fn()
+    if (v) return v
+    await tick()
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+function frame(evt) {
+  const body = Buffer.from(JSON.stringify({ payload: Buffer.from(JSON.stringify(evt), 'utf8').toString('base64') }), 'utf8')
+  const header = (name, value) => {
+    const n = Buffer.from(name)
+    const v = Buffer.from(value)
+    return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7, v.length >> 8, v.length & 255]), v])
+  }
+  const headers = Buffer.concat([header(':event-type', 'rawOutputEvent'), header(':message-type', 'event')])
+  const prelude = Buffer.alloc(12)
+  prelude.writeUInt32BE(12 + headers.length + body.length + 4, 0)
+  prelude.writeUInt32BE(headers.length, 4)
+  return Buffer.concat([prelude, headers, body, Buffer.alloc(4)])
+}
+
+class FakeSocket {
+  static open = []
+  constructor(url) {
+    this.url = url
+    this.readyState = 1
+    this.frames = []
+    FakeSocket.open.push(this)
+    setImmediate(() => this.onopen?.())
+  }
+  send(data) {
+    const outer = JSON.parse(Buffer.from(data).toString('utf8'))
+    const evt = JSON.parse(Buffer.from(outer.payload.payload, 'base64').toString('utf8'))
+    this.frames.push(evt)
+    if (evt.type === 'session_connect') setImmediate(() => this.emit({ type: 'session_established' }))
+  }
+  close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
+  emit(evt) { this.onmessage?.({ data: frame(evt) }) }
+  userMessages() { return this.frames.filter((f) => f.type === 'user_message').map((f) => f.payload) }
+}
+
+
+const TOOLS = [{ type: 'function', function: { name: 'shell', description: 'run a command', parameters: { type: 'object', properties: {} } } }]
+const CHAT = { role: 'system', content: 'You are a coding agent.' }
+const JOB = { role: 'system', content: 'Extract memories from this rollout.' }
+const SID = 'chat-1'
+
+let seq = 0
+function harness() {
+  FakeSocket.open = []
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  globalThis.WebSocket = FakeSocket
+  const session = async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' })
+  const outpost = { direct: true, outpostId: async () => '', session }
+  const sessions = createSessionStore()
+  const identity = `background-${++seq}`
+  const logs = []
+  const log = (l) => logs.push(l)
+  const all = () => FakeSocket.open.flatMap((ws) => ws.userMessages().map((m) => ({ ws, tid: m.thread_id })))
+  const ask = async (body, answer, sessionKey = SID) => {
+    const n = all().length
+    const res = handleChatCompletions({
+      body: { model: 'smart', stream: false, ...body },
+      outpostMgr: { ensure: async () => outpost },
+      sessions,
+      sessionKey,
+      options: { identity, log, sessionKey },
+    })
+    const { ws, tid } = await until(() => all()[n], `user message #${n + 1}`)
+    for (const delta of [].concat(answer)) ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    return { res: await res, tid }
+  }
+  return {
+    ask, logs, sessions, identity, session, log,
+    record: () => sessions.peek(`sess:${sessionKeyScope()}:${SID}`),
+    restore() { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket },
+  }
+}
+const withHarness = (fn) => async () => {
+  const h = harness()
+  try { await fn(h) } finally { h.restore() }
+}
+// The history the client holds was rewritten, so only the session id is left.
+const rewritten = (sys) => [sys, { role: 'user', content: 'rewritten' }, { role: 'assistant', content: 'an answer from elsewhere' }, { role: 'user', content: '继续' }]
+
+test('a chat with tools does not continue the thread of a background request', { timeout: 30_000 }, withHarness(async (h) => {
+  const job = await h.ask({ messages: [JOB, { role: 'user', content: 'rollout' }] }, '{"memories":[]}')
+  const chat = await h.ask({ tools: TOOLS, messages: rewritten(CHAT) }, 'going on')
+  assert.notEqual(chat.tid, job.tid)
+}))
+
+test('a background request neither continues nor replaces the record of the chat', { timeout: 30_000 }, withHarness(async (h) => {
+  const chat = await h.ask({ tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+  const job = await h.ask({ messages: rewritten(JOB) }, '{"memories":[]}')
+  assert.notEqual(job.tid, chat.tid)
+  assert.equal(h.record().threadId, chat.tid)
+  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT) }, 'going on')
+  assert.equal(next.tid, chat.tid, 'the chat still finds its own thread')
+}))
+
+test('a chat with tools takes the record over from a background request', { timeout: 30_000 }, withHarness(async (h) => {
+  await h.ask({ messages: [JOB, { role: 'user', content: 'rollout' }] }, '{"memories":[]}')
+  const chat = await h.ask({ tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+  assert.equal(h.record().threadId, chat.tid)
+}))
+
+test('without tools, the session id continues a thread only under the same system text', { timeout: 30_000 }, withHarness(async (h) => {
+  const chat = await h.ask({ messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+  const same = await h.ask({ messages: rewritten(CHAT) }, 'going on')
+  assert.equal(same.tid, chat.tid)
+  const job = await h.ask({ messages: rewritten(JOB) }, '{"memories":[]}')
+  assert.notEqual(job.tid, chat.tid)
+}))
+
+test('the native path does not read the account of a background record', { timeout: 30_000 }, withHarness(async (h) => {
+  const record = { threadId: 'job-thread', account: 'another-account', toolNames: [], replyKey: 'x', replyText: 'memories', callIds: [], sid: SID }
+  h.sessions.set(`sess:${sessionKeyScope()}:${SID}`, record)
+  const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+  const ctl = new AbortController()
+  const pending = bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: rewritten(CHAT) }, { sessionKey: SID, signal: ctl.signal })
+  try {
+    await until(() => FakeSocket.open.some((ws) => ws.userMessages().length), 'the first message')
+    assert.ok(!h.logs.some((l) => l.includes('job-thre') || l.includes('another-account')), h.logs.join('\n'))
+  } finally {
+    ctl.abort()
+    await Promise.resolve(pending).catch(() => {})
+    await bridge.close().catch(() => {})
+  }
+}))
