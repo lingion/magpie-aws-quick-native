@@ -4,7 +4,10 @@
 // file, whatever it looks like: only protocol fields are written out.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { dumpValue, dumpFrame } from '../lib/scrub.mjs'
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { dumpValue, dumpFrame, appendDump } from '../lib/scrub.mjs'
 
 // Made-up values. Most have no shape a rule could know.
 const SECRETS = {
@@ -72,6 +75,13 @@ test('an upstream error stays readable, without what it quotes', () => {
   for (const text of ['bad value "hunterplain" given', 'bad value "hunterplain', 'token=hunterplain', 'password: hunterplain', 'key sk-proj-abcdefghijhunterplain', 'at https://a:hunterplain@b.test', 'Authorization: Basic hunterplain', 'cannot use hunterplain2024']) {
     assert.ok(!read(text).message.includes('hunterplain'), read(text).message)
   }
+  // Nothing marks these as input echoed back.
+  for (const text of ['Command failed: redis-cli -a hunterplain ping', 'No such file or directory: /Users/me/hunterplain', 'Couldn\u2019t run \u201credis-cli -a hunterplain ping\u201d', 'Invalid password (hunterplain)', 'password hunterplain rejected', `Tool 'Bash' didn't run: "redis-cli -a hunterplain ping" was refused`, 'pin: 482133 hunterplain']) {
+    const out = read(text).message
+    for (const word of ['hunterplain', 'redis', '482133']) assert.ok(!out.includes(word), out)
+  }
+  const limit = "You've reached your usage limit. Check your profile for details."
+  for (const text of [limit, "We couldn't complete the request because the service is busy.", 'ThrottlingException: Rate exceeded']) assert.equal(read(text).message, text)
   assert.equal(JSON.parse(dumpFrame('t', { type: 'error', payload: { error: { message: 'Too many requests', code: 'throttled' } } })).event.error.message, 'Too many requests')
 })
 
@@ -101,4 +111,32 @@ test('odd values do not stop the dump', () => {
     assert.ok(!dumpValue(v).includes('hunterplain'))
   }
   assert.equal(typeof dumpFrame(undefined, undefined), 'string')
+})
+
+test('an error is recorded in every shape it comes in', () => {
+  const top = JSON.parse(dumpFrame('t', { type: 'error', code: '403', message: 'Forbidden' }))
+  assert.deepEqual([top.event.code, top.event.message], ['403', 'Forbidden'])
+  assert.equal(JSON.parse(dumpFrame('t', { type: 'error', payload: 'Usage limit reached' })).event.message, 'Usage limit reached')
+  assert.equal(JSON.parse(dumpFrame('t', { type: 'error', payload: { errors: [{ message: 'Rate exceeded' }] } })).event.errors[0].message, 'Rate exceeded')
+  for (const type of ['guardrail_blocked', 'stream_truncated']) assert.equal(JSON.parse(dumpFrame('t', { type, payload: { reason: 'Blocked by policy' } })).event.reason, 'Blocked by policy')
+})
+
+test('the parameter names of a wrapped call are shown, its values are not', () => {
+  const read = (args) => JSON.parse(dumpFrame('t', { type: 'tool_start', payload: { arguments: args } })).event.arguments
+  assert.deepEqual(read({ params: { arguments: { command: 'ls', timeout: 5 } } }), { params: { arguments: { command: '<2 chars>', timeout: '<number>' } } })
+  assert.deepEqual(read({ command: 'ls', base64: 'x', background: true, note: null }), { command: '<2 chars>', '<key 2>': '<1 chars>', background: '<boolean>', note: '<null>' })
+})
+
+test('a long permission reply stays readable to its end', () => {
+  const params = Object.fromEntries(Array.from({ length: 38 }, (_, i) => [`parameter_${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${'x'.repeat(i)}`.slice(0, 30), 'v']))
+  const out = JSON.parse(dumpValue({ type: 'PERMISSION_REPLY', event: { request_id: 'r1', params, request_body: params, input: params }, reply: { params, askId: 'ask-1' } }))
+  assert.equal(out.reply.askId, 'ask-1')
+})
+
+test('the dump file is readable by its owner only, an older one too', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'dump-')), 'events')
+  writeFileSync(file, 'old\n', { mode: 0o644 })
+  appendDump(file, 'line')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(file, 'utf8'), 'old\nline\n')
 })
