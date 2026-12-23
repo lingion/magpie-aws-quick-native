@@ -220,3 +220,12 @@ test('the client instruction file is not squeezed out by the log', { timeout: 60
     h.restore()
   }
 })
+
+test('megabytes of results are cut without measuring all of them closely', () => {
+  const calls = Array.from({ length: 50 }, (_, i) => call(`c${i}`, 'Read', {}))
+  let measured = 0
+  const measure = (s) => { measured += String(s).length; return escapedBytes(s) }
+  const text = workLog([user('go'), said('', calls), ...calls.map((c) => result(c.id, 'x'.repeat(1_000_000)))], { maxBytes: 50_000, measure })
+  assert.ok(escapedBytes(text) <= 50_000)
+  assert.ok(measured < 40_000_000, String(measured))
+})

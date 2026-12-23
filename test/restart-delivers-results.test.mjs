@@ -204,7 +204,7 @@ test('the note does not claim that a call ran', () => {
   assert.match(text, /has answered it/)
 })
 
-test('a result the thread had begun to answer is not sent again after a cancel', { timeout: 20_000 }, scene(async (s) => {
+const cancelled = (type, delta, check) => scene(async (s) => {
   const { reply, next, socket } = await s.callThenRestart()
   const h = [...start, reply, ...results(reply)]
   const first = s.request(next, h)
@@ -220,7 +220,7 @@ test('a result the thread had begun to answer is not sent again after a cancel',
   const cancel = new AbortController()
   const third = s.request(next, h3, undefined, { signal: cancel.signal })
   await until(() => ws.of('tool_result')[0], 'the result')
-  ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'I see' } })
+  ws.emit({ type, thread_id, payload: { delta } })
   await new Promise((r) => setTimeout(r, 50))
   cancel.abort()
   await third.catch(() => {})
@@ -229,5 +229,17 @@ test('a result the thread had begun to answer is not sent again after a cancel',
   const { sent } = await s.finish(await until(() => open[at], 'a new socket'), fourth)
   assert.equal(sent.payload.thread_id, thread_id)
   assert.match(sent.payload.text, /do something else/)
-  assert.doesNotMatch(sent.payload.text, /RESULT-NINE/)
-}))
+  check(sent.payload.text)
+})
+
+test('a result the thread had begun to answer is not sent again after a cancel', { timeout: 20_000 },
+  cancelled('text_delta', 'I see', (text) => assert.doesNotMatch(text, /RESULT-NINE/)))
+
+for (const [type, delta] of [
+  ['text_delta', 'SNCS outpost invoke error (400)'],
+  ['thinking_delta', 'The call came back with SNCS outpost invoke error (400).'],
+  ['text_delta', "You've reached your usage limit"],
+]) {
+  test(`a result Quick refused is sent again after a cancel: ${type} ${delta}`, { timeout: 20_000 },
+    cancelled(type, delta, (text) => assert.match(text, /RESULT-NINE/)))
+}
