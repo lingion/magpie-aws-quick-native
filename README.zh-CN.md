@@ -114,8 +114,8 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
    `127.0.0.1:<端口>` 起回调监听，动态注册 PKCE 的 OIDC 公共客户端，用授权码
    换取 access、refresh 和 ID 令牌。保存的会话带租户地址、WebSocket 主机、
    执行者 ARN、持久设备 id 和令牌；之后靠 refresh token 静默续期。
-2. 注册设备。桥用这个会话调 `putOutpost`，注册一个名为 `QuickWay Client 1`
-   到 `QuickWay Client 4` 的虚拟桌面，状态 `ONLINE`，能力里挂着客户端自己的
+2. 注册设备。桥用这个会话调 `putOutpost`，注册一个以会话命名的
+   虚拟桌面（如 `QuickWay ABCDEF`），状态 `ONLINE`，能力里挂着客户端自己的
    工具，每个工具都有一个 `quickway__<哈希>_<名字>` 的 wire 名。
 3. 建立通道。桥以这台设备的身份连上 Quick 的 WebSocket，发 `federate_status`
    和 `session_connect`，带上 outpost id 和线程 id，于是 Quick 那一侧的这个
@@ -135,9 +135,10 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 原生工具 | 客户端工具以真实的 Quick 设备工具调用执行，不走文字约定 |
 | 指令抬升 | AGENTS.md / CLAUDE.md 与环境块走应用指令通道 |
 | 上游代码 | 登录、账号、用量、线程复用、配额路由、兜底跑在复制来的 magpie-aws-quick 0.1.21 代码上 |
-| 中性身份 | 设备名 `QuickWay Client 1` 到 `4`；发给厂商的任何内容不出现网关名字 |
+| 中性身份 | 设备名是 `QuickWay` 加会话标签；发给厂商的任何内容不出现网关名字 |
 | 客户端标识 | appVersion 加载时读本仓库的 `lib/handler.mjs`；surfaceType 跟随工具真正所在的机器（macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报 `_WINDOWS`），客户端环境块写了平台时以它为准。Quick 没有 Linux 客户端，`_LINUX` 在握手就被拒（HTTP 401 Unsupported surface type，插件侧表现为 502），所以 Linux 报 `_WINDOWS`。固定报 Windows 会让 Mac 上的历史被模型判成环境不匹配 |
-| 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；同一安装的所有宿主共用一张租约表，更新期间新旧宿主不会占同一槽位；重启复用同批 id；槽位等注销落定才复用 |
+| 会话设备 | 一个窗口一台设备：主对话和每个子代理各有自己的设备（同时最多 5 台），以会话 id 命名（`...abcdef` 对应 `QuickWay ABCDEF`）。重新绑定、腾位和重启都不改变名称和 id。到达本会话连接的设备调用，不管写的是哪台设备，都在本会话自己的设备上执行；对不上任何工具的名字会立刻收到正确名称。同一安装的所有宿主共用一张租约表，两个宿主不会同时占一台设备；已退出宿主留下的设备会被清掉 |
+| 询问弹窗 | 回答末尾以 `<decision>` 块写出的选择题，会改成客户端自己的询问工具调用：`AskUserQuestion`（Claude Code）、`request_user_input`（Codex）、`ask`（OMP）、`ask_question`（Antigravity），参数按请求里带的 schema 生成。客户端没有这个工具，或者拒绝弹窗时（子代理、无界面运行、Codex 不允许的模式），选择题显示为编号列表 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
 | 线程复用 | 以回答正常结束的线程保持打开，下一次请求只发新消息就接着聊。历史存在 Quick 服务端，模型读到的是自己这个会话的上下文，不是粘进来的一段记录。线程按内容链、客户端会话 id、或它刚给出的那条回复找回；宿主重启、设备消失（重绑到新设备）、客户端改写自己的历史之后都还能接上 |
 | 线程连续 | 线程存储是宿主和账号共用的一个文件：各实例读时合并、写时也合并，一个实例不会再擦掉另一个实例的条目、让会话中途丢线程。失败的回合会把线程放回去，供重试用 |
@@ -147,7 +148,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 长指令 | 超长客户端系统文本裁剪时两头都保留并写明切口；抬升的指令文件（AGENTS.md / CLAUDE.md）单独整块保留，至多占一半预算 |
 | 用量上限 | Quick 回 "You've reached your usage limit" 或上游报额度错误时返回 429 `rate_limit_error`；该账号冷却到用量窗口重置，网关立刻换下一个账号。文案写明是哪个桶先耗尽：`(session window)` 或 `(monthly allowance)` |
 | 内容审核 | 原生通道：Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号。文字约定通道：回复只有这句审核提示时返回 400 `content_filter`（`invalid_request_error`），不再当 200 回复；流头已发出时，以 `content_filter` 错误事件结束流；被拦的回合不会在新线程上重发 |
-| 离线声明 | 路由说明写明本设备的编号和可调用名（skill 列出的设备前缀加注册名），声明设备已连接并在工作，禁止说离线。回合开头把已连接的设备说成离线，或 Quick 报 `no connector id` 后没有调用任何工具就结束的回合，会在新设备上重来（最多两次）；思考里提到这个报错随后调用了工具，算作恢复，原样交付 |
+| 离线声明 | 路由说明写明本会话的设备名和工具的准确前缀，声明设备已连接并在工作，禁止说离线。回合开头把已连接的设备说成离线，或 Quick 报 `no connector id` 后没有调用任何工具就结束的回合，先在原线程上修复：用同一个 id 重新注册设备，并告诉模型准确的名称；仍然失败才换新线程重来（一次）。思考里出现这个报错后，45 秒内没有调用工具也会触发修复；思考里提到这个报错随后调用了工具，算作恢复，原样交付 |
 | 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
 | 套餐不含 advanced | 原生通道：advanced 回合被回 "Something went wrong" 时，换新线程按 smart 重试一次；smart 能用，这个账号之后一律按 smart 发。smart 重试碰到用量上限照样返回 429。文字约定通道原本就这样处理 |
 | 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；不装本插件时，可改用上游 magpie-aws-quick |
@@ -165,7 +166,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 ## 面向厂商的身份
 
 - 发给 Amazon 的任何内容都不出现网关名字。设备用中性名称注册
-  （`QuickWay Client 1` 到 `QuickWay Client 4`），路由文本只引用这个名称
+  （`QuickWay` 加客户端会话 id 的末尾几位，id 是单词时用哈希），路由文本只引用这个名称
   和设备 id。
 - 客户端标识在加载时从本仓库的 `lib/handler.mjs` 读取，surface 跟随工具
   真正所在的机器：macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报
@@ -193,14 +194,16 @@ magpie-aws-quick-native/
 │   ├── provider.mjs + {handler,oauth,…}.mjs  # 来自 magpie-aws-quick 0.1.21 的 provider 代码
 │   ├── import.mjs      # 凭证 JSON 批量导入账号（auth.import）
 │   ├── native.mjs      # 设备工具桥本体（槽位、预加载、socket、回合）
+│   ├── ask.mjs         # 把 <decision> 块换成客户端自己的询问弹窗
 │   ├── sessions.mjs    # 线程存储：宿主共用一个文件，读时合并、写时也合并
-│   ├── slot-lease.mjs  # 跨宿主设备槽位租约
+│   ├── device-binding.mjs  # 会话对应哪台设备
+│   ├── device-lease.mjs  # 跨宿主设备租约
 │   ├── anthropic.mjs   # Anthropic Messages 与 Chat Completions 互译
 │   └── responses.mjs   # OpenAI Responses 与 Chat Completions 互译
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 35 个文件、215 项 node --test 回归用例
+├── test/               # 68 个文件、398 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -285,15 +288,10 @@ OMP 会发自己的 `<available_skills>` 和 `<user_instructions>` 块，两个�
 
 ### Antigravity
 
-端到端未确认。它的 CLI 从自己的状态里读自定义模型目录（`custom_models`，
-映射到 `ModelInfo`），不读网关的模型列表；设
-`AGY_LLM_GATEWAY_URL=http://127.0.0.1:3425/v1` 后它能把模型列出来，但随后
-停在 `maxMessageTokens must be positive, got 0`：CLI 自己的模型元数据里
-没有令牌上限，所以它根本不发请求。网关其实为这个模型发布了
-`max_output_tokens` 和 `context_window`，缺的值在 CLI 一侧。等 CLI 能通过
-它的目录拿到这个值，桥这边不需要为 Antigravity 做任何事。
+Antigravity 的请求经网关到达本插件，回答和工具调用都正常返回；单独的 CLI 从自己的状态里读自定义模型目录，
+令牌上限为空时会停在 `maxMessageTokens must be positive, got 0`，需要在它的目录里补上这个值。
 
-其余客户端从此拿到的都是原生工具调用：读文件、改文件、跑 shell 命令，
+这些客户端拿到的都是原生工具调用：读文件、改文件、跑 shell 命令，
 在你机器上以真实的 Quick 设备工具调用执行。
 
 ## 配置
@@ -321,7 +319,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （215 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （398 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
