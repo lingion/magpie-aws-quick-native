@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
+import { createAskMemo, prepareAsk } from '../lib/ask.mjs'
 import { bindingKey, callPrefix, deviceNameOf, deviceTag } from '../lib/device-binding.mjs'
 
 const SID = '0199c1de-7a41-7c3e-9d55-1f2e3dabcdef'
@@ -258,5 +259,36 @@ test('devices of a host that died are removed from the account', async () => {
   assert.ok(!gone().includes(puts()[0].outpostId))
   say(b.ws, 'done')
   await b.pending
+  await h.bridge.close()
+})
+
+test('a question asked through the client\'s dialog is answered in the same thread', async () => {
+  const str = { type: 'string' }
+  const askTool = { type: 'function', function: { name: 'AskUserQuestion', description: 'ask', parameters: { type: 'object', required: ['questions'], properties: { questions: { type: 'array', maxItems: 4, items: { type: 'object', required: ['question', 'header', 'options', 'multiSelect'], properties: { question: str, header: str, multiSelect: { type: 'boolean' }, options: { type: 'array', maxItems: 4, items: { type: 'object', required: ['label', 'description'], properties: { label: str, description: str } } } } } } } } } }
+  const h = make()
+  const memo = createAskMemo()
+  const send = (messages) => {
+    const asked = prepareAsk({ ...body(messages), tools: [...TOOLS, askTool] }, { memo })
+    return h.bridge.handle(asked.body, { sessionKey: SID }).then((r) => asked.convert(r))
+  }
+  const pending = send([{ role: 'user', content: 'pick a store' }])
+  const ws = await until(() => FakeSocket.open[0], 'a socket')
+  await until(() => ws.users().length >= 1, 'the priming turn')
+  ws.emit({ type: 'thinking_delta', thread_id: ws.users()[0].thread_id, payload: { delta: 'calling load_skill for quickway' } })
+  ws.emit({ type: 'message_complete', thread_id: ws.users()[0].thread_id, payload: {} })
+  await until(() => ws.users().length >= 2, 'the request turn')
+  assert.match(JSON.stringify(ws.users()), /question tool \(AskUserQuestion\)/)
+  say(ws, 'Two ways.\n\n<decision question="Which store?">\n<option>Redis</option>\n<option>SQLite</option>\n</decision>')
+  const reply = await message(pending)
+  assert.equal(reply.content, 'Two ways.')
+  assert.equal(reply.tool_calls[0].function.name, 'AskUserQuestion')
+  const next = send([{ role: 'user', content: 'pick a store' }, reply, { role: 'tool', tool_call_id: reply.tool_calls[0].id, content: 'Redis it is' }])
+  const cur = await until(() => FakeSocket.open.find((s) => s.users().some((u) => /Redis it is/.test(u.text))), 'the answer in the thread')
+  const turn = cur.users().at(-1)
+  assert.equal(turn.thread_id, ws.users()[0].thread_id, 'no new thread, no replay')
+  assert.doesNotMatch(turn.text, /pick a store/)
+  say(cur, 'Using Redis.')
+  assert.equal((await message(next)).content, 'Using Redis.')
+  assert.equal(new Set(puts().map((p) => p.outpostId)).size, 1)
   await h.bridge.close()
 })
