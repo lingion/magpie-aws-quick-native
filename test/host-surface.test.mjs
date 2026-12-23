@@ -17,7 +17,10 @@ import { surfaceFor } from '../lib/native.mjs'
 test('the announced surface follows the host platform', () => {
   assert.equal(surfaceFor('darwin'), 'QUICK_WORK_DESKTOP_MAC')
   assert.equal(surfaceFor('win32'), 'QUICK_WORK_DESKTOP_WINDOWS')
-  assert.equal(surfaceFor('linux'), 'QUICK_WORK_DESKTOP_LINUX')
+  // Quick's gateway answers surfaceType=QUICK_WORK_DESKTOP_LINUX with HTTP
+  // 401 Unsupported surface type (live 2026-12-23), so Linux announces the
+  // vendor default like any unknown platform.
+  assert.equal(surfaceFor('linux'), 'QUICK_WORK_DESKTOP_WINDOWS')
 })
 
 test('an unknown platform keeps the vendor default', () => {
@@ -31,13 +34,13 @@ test('an unknown platform keeps the vendor default', () => {
 // keeps a Mac's own macOS paths from reading as a Windows environment.
 test('a platform stated by the client wins over the host default', () => {
   assert.equal(surfaceFor('darwin', { platform: 'win32' }), 'QUICK_WORK_DESKTOP_WINDOWS')
-  assert.equal(surfaceFor('darwin', { platform: 'linux' }), 'QUICK_WORK_DESKTOP_LINUX')
+  assert.equal(surfaceFor('darwin', { platform: 'linux' }), 'QUICK_WORK_DESKTOP_WINDOWS')
   assert.equal(surfaceFor('win32', { platform: 'darwin' }), 'QUICK_WORK_DESKTOP_MAC')
   assert.equal(surfaceFor('win32', { environment: '<platform>darwin</platform>' }), 'QUICK_WORK_DESKTOP_MAC')
 })
 
 test('the platform is read from the client environment block', () => {
   assert.equal(surfaceFor('win32', { environment: '<environment_context>\n  <platform>darwin</platform>\n</environment_context>' }), 'QUICK_WORK_DESKTOP_MAC')
-  assert.equal(surfaceFor('darwin', { environment: 'Platform: linux' }), 'QUICK_WORK_DESKTOP_LINUX')
+  assert.equal(surfaceFor('darwin', { environment: 'Platform: linux' }), 'QUICK_WORK_DESKTOP_WINDOWS')
   assert.equal(surfaceFor('darwin', { environment: 'Primary working directory: /Users/x/repo' }), 'QUICK_WORK_DESKTOP_MAC')
 })
