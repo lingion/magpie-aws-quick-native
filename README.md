@@ -71,8 +71,8 @@ magpie gateway (127.0.0.1:3425)
         v
 this plugin = provider loader (lib/provider.mjs) + wrapped fetch
         |                              |
-        |  client tools on a           |  images · no tools · non-direct
-        |  browser-login session       |  sessions · setup failures
+        |  client tools on a           |  no tools · non-direct sessions
+        |  browser-login session       |  compaction · setup failures
         v                              v
 native device-tool bridge        text convention (lib/handler.mjs)
         |  register virtual QuickWay device (its tools = the client's tools)
@@ -177,6 +177,8 @@ cannot be turned into a claim that the machine is offline.
 | Neutral identity | Device names `QuickWay <session tag>`; nothing vendor-bound names the gateway |
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
 | Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed |
+| Sub-agents | A sub-agent that Codex starts with the main conversation's history gets its setup and the task addressed to it, not that history. For a task under 200 characters, short notes on the main conversation come along |
+| Pictures | Attached pictures and pictures a tool returns go to the model on the native channel, up to four a turn. Large ones are uploaded first, for at most 60 seconds. One that could not be sent is named in the message |
 | Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, the Codex desktop app outside Plan mode), the choice is shown as a numbered list |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
 | Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
@@ -201,8 +203,8 @@ cannot be turned into a claim that the machine is offline.
   loaded wins, or the user's pick (`prefer` in plugins.json). If upstream is
   installed too, the two share `aws-quick` under this rule. Upstream can also
   be used on its own instead of this plugin.
-- Requests with images, without tools, on non-direct sessions, or after a
-  bridge setup failure go to the text-convention handler in `lib/handler.mjs`
+- Requests without tools, on non-direct sessions, for a compaction summary, or
+  after a bridge setup failure go to the text-convention handler in `lib/handler.mjs`
   (this repo's copy of upstream's).
 
 ## Vendor-facing identity
@@ -351,8 +353,7 @@ are lifted by the tag-name rule.
 Point it at `http://127.0.0.1:3425/v1` with model `aws-quick/smart` (or
 `aws-quick/fast`, `balanced`, `advanced`) and any bearer token the gateway
 accepts. The bridge only needs the request to carry function tools; a request
-without tools, with images, or on a non-direct session goes to the text
-path unchanged.
+without tools or on a non-direct session goes to the text path unchanged.
 
 ### Antigravity
 
