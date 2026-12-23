@@ -203,7 +203,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 68 个文件、398 项 node --test 回归用例
+├── test/               # 73 个文件、448 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -319,7 +319,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （398 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （448 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
