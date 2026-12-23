@@ -55,28 +55,28 @@ test('calling context: a request that needs nothing from the session adds no not
   assert.equal(callingContextPrompt({ hasTools: true, jsonMode: true, directBackend: false }), '')
 })
 
-test('guard: Quick\'s empty device list is declared normal, offline claims and the Quick app are ruled out', () => {
+test('guard: Quick\'s empty device list is declared normal, and what does reach the computer is named', () => {
   assert.match(OFFLINE_GUARD, /list of connected devices is expected to be empty/)
-  assert.match(OFFLINE_GUARD, /never say or imply/i)
-  assert.match(OFFLINE_GUARD, /offline, disconnected or unavailable/)
-  assert.match(OFFLINE_GUARD, /open the Quick app or reconnect/)
+  assert.match(OFFLINE_GUARD, /When client tools are listed in the message, they are what reaches the user's computer/, 'true with and without tools')
+  assert.match(OFFLINE_GUARD, /does not mean that the computer, the application or its tools are offline/)
+  assert.match(OFFLINE_GUARD, /nothing to open or reconnect in the Quick app/)
+  assert.doesNotMatch(OFFLINE_GUARD, /never say|must never/i, 'facts, no order to keep something quiet')
 })
 
 const tools = [{ name: 'Read', description: 'Read a file', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } }]
 const convo = [{ role: 'user', content: 'read the readme' }]
 
-test('JSON prompt, no device: tells the model that Quick\'s device list says nothing about the user\'s computer, CLI or helper commands', () => {
+test('JSON prompt, no device: tells the model that Quick\'s device list says nothing about the user\'s computer or the commands', () => {
   const p = buildHonestJsonPrompt(tools, 'You are a test client.', convo, { noDevice: true })
-  assert.match(p, /Quick may tell you that no device is connected/)
-  assert.match(p, /my computer, my local CLI and the helper commands are connected and working/)
-  assert.match(p, /Never tell me that a device, my computer, my CLI, a tool or a connection is offline, disconnected or unavailable/)
-  assert.match(p, /never ask me to open the AWS Quick app/)
-  assert.match(p, /If a helper command really fails, show me the error it returned/)
+  assert.match(p, /does not use the device list in Quick: it is normally empty here/)
+  assert.match(p, /nothing needs to be connected in the AWS Quick app/)
+  assert.match(p, /The commands listed below are what reaches my computer/)
+  assert.match(p, /its output, or its error if it failed/)
 })
 
 test('JSON prompt, with a device: the no-device rule is not there', () => {
   const p = buildHonestJsonPrompt(tools, 'You are a test client.', convo, { noDevice: false })
-  assert.doesNotMatch(p, /Quick may tell you that no device is connected/)
+  assert.doesNotMatch(p, /does not use the device list in Quick/)
 })
 
 // ------------------------------------------------ what Quick actually receives
@@ -154,7 +154,7 @@ test('text path with client tools: the request sent to Quick says the applicatio
     // The JSON-convention rule quotes what Quick may say ("no device is connected") in order to refute it,
     // so only the plugin's own old claim about the session is looked for here.
     assert.doesNotMatch(sent, /(?:session|application) has no connected device/i)
-    assert.match(sent, /Never tell me that a device, my computer, my CLI, a tool or a connection is offline/, 'the JSON-convention rule reaches Quick')
+    assert.match(sent, /does not use the device list in Quick: it is normally empty here/, 'the JSON-convention rule reaches Quick')
     const tid = ws.userMessages()[0].thread_id
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'Yes.' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
