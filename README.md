@@ -254,7 +254,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 74 files, 458 node --test regression cases
+├── test/               # 77 files, 582 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -392,7 +392,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (458 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (582 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
