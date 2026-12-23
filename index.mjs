@@ -19,10 +19,11 @@
 //   (all upstream magpie-aws-quick options are passed through unchanged)
 // Environment: AWS_QUICK_NATIVE=0 disables the bridge as well.
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
-import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS, resolveSessionKey } from './lib/sessions.mjs'
+import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
+import { createSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -40,6 +41,63 @@ import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoR
 // transcript, and a replayed transcript is what the model called a forwarded
 // record rather than its own context.
 const nativeBridges = new Map()
+
+// The bridge of the account whose sessions carry `account` (see
+// accountFingerprint), for a request the gateway sent to another one. After a
+// restart that account may not have been asked yet, so its bridge is made
+// here the way the loader makes it. Only accounts still signed in, and still
+// switched on in the host, count. Throws when the sign-ins cannot be read and
+// the bridge is not here either: that is not the same as signed out.
+function bridgeOfAccount(account, opts) {
+  const store = createOAuthStore({ dir: opts.sessionDir })
+  const find = (keys) => keys.find((k) => accountFingerprint(bridgeIdentity(k)) === account)
+  let key
+  try {
+    const all = store.all()
+    key = find(Object.keys(all).filter((k) => all[k]))
+  } catch (e) {
+    key = find([...nativeBridges.keys()])
+    if (!key) throw e
+  }
+  if (!key || withdrawnInHost(key, opts.hostDirectory)) return undefined
+  return nativeBridges.get(key) ?? nativeBridgeFor(directBackend(store, key, opts), { ...opts, identityKey: key }, bridgeIdentity(key)) ?? undefined
+}
+
+// Whether the user removed this account from the host or switched it off
+// there. The host tells no plugin about either, and the store here keeps the
+// sign-in, so the host's own lists are read: plugin-auth.json (sign-ins by
+// entry id) and logins.json (which are on). They sit in the host's
+// configuration folder, the plugin directory or its parent. A host without
+// them, or one that cannot be read, withdraws nothing.
+function withdrawnInHost(key, directory) {
+  if (typeof directory !== 'string' || !directory) return false
+  const read = (dir, name) => { try { return JSON.parse(readFileSync(path.join(dir, name), 'utf8')) } catch { return undefined } }
+  for (const dir of [directory, path.dirname(directory)]) {
+    const auth = read(dir, 'plugin-auth.json')
+    if (!auth || typeof auth !== 'object') continue
+    const ours = Object.entries(auth).filter(([id]) => /^aws-quick(#|$)/.test(id))
+    if (!ours.length) return false
+    const ids = ours.filter(([, v]) => v?.key === key).map(([id]) => id)
+    if (!ids.length) return true
+    const logins = read(dir, 'logins.json')
+    const off = (id) => Array.isArray(logins) && logins.some((l) => l?.agent === 'plugin:aws-quick' && l.home === id && l.on === false)
+    return ids.every(off)
+  }
+  return false
+}
+
+const bridgeIdentity = (key) => `aws-quick-native|${key}`
+
+// The direct (browser-login) backend of one stored account.
+function directBackend(store, key, opts) {
+  const log = typeof opts.log === 'function' ? opts.log : (l) => console.error(l)
+  return createDirectBackend({
+    ...storedSession(store, key, log),
+    deviceId: opts.stableDeviceId !== false ? oauthDeviceId(store, key) : undefined,
+    fetchImpl: opts.fetchImpl,
+    log,
+  })
+}
 
 function nativeBridgeFor(outpost, opts, threadIdentity) {
   if (outpost?.direct !== true || typeof outpost.session !== 'function') return null
@@ -111,6 +169,9 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       streamContinuations: opts.streamContinuations,
       thinkOnlyStallMs: opts.thinkOnlyStallMs,
       clipArchive: opts.clipArchive,
+      // The option, else the environment variable (the parameter's default).
+      sessionBinding: opts.sessionBinding,
+      peer: (account) => bridgeOfAccount(account, opts),
     })
     nativeBridges.set(key, bridge)
   }
@@ -233,7 +294,7 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
 }
 
 export const AwsQuickNativePlugin = async (input, options) => {
-  const opts = options && typeof options === 'object' ? options : {}
+  const opts = { hostDirectory: input?.directory, ...(options && typeof options === 'object' ? options : {}) }
   const hooks = await AwsQuickAuthPlugin(input, opts)
   const auth = hooks?.auth
   if (!auth?.loader) return hooks
@@ -249,18 +310,10 @@ export const AwsQuickNativePlugin = async (input, options) => {
     // The bridge needs the direct (browser-login) backend. Upstream's loader
     // closes over it; recreate the same one from the stored session, keyed
     // the same way, so no upstream internals are touched.
-    const { createDirectBackend, oauthDeviceId, storedSession } = await import('./lib/oauth.mjs')
     const store = createOAuthStore({ dir: opts.sessionDir })
     const sess = store.get(key)
     if (!sess) return made
-    const oauthLog = typeof opts.log === 'function' ? opts.log : (l) => console.error(l)
-    const backend = createDirectBackend({
-      ...storedSession(store, key, oauthLog),
-      deviceId: opts.stableDeviceId !== false ? oauthDeviceId(store, key) : undefined,
-      fetchImpl: opts.fetchImpl,
-      log: oauthLog,
-    })
-    const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
+    const bridge = nativeBridgeFor(directBackend(store, key, opts), { ...opts, identityKey: key }, bridgeIdentity(key))
     if (!bridge) return made
     return { ...made, fetch: asking(wrapFetch(upstream.fetch, bridge, { ...opts, identityKey: key })) }
   }
