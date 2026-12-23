@@ -27,6 +27,7 @@ import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
 import { withAsk } from './lib/ask.mjs'
+import { createAdvancedGate } from './lib/advanced-gate.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
 // One bridge per account, kept at module level so its devices live across
@@ -52,7 +53,10 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       max: SESSION_DEFAULTS.max,
       file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
     })
+    // Shared with the text path (lib/provider.mjs): same file, same account key.
+    const advancedGate = createAdvancedGate({ file: path.join(opts.sessionDir || defaultStoreDir(), 'advanced-refused.json'), account: key })
     bridge = createNativeBridge({
+      advancedGate,
       backend: outpost,
       sessions,
       // Upstream's text path, for a replay the bridge could not avoid: it
@@ -70,7 +74,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
           // The request's own options come along: the thread being handed over
           // travels in them, and dropping it made this path start from the
           // transcript while the bridge had already let go of the thread.
-          options: { ...opts, identity, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
+          options: { ...opts, identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
         })
       },
       identity,
