@@ -80,7 +80,7 @@ test('a cancelled turn leaves the recorded reason alone', { timeout: 40_000 }, a
   } finally { await h.bridge.close().catch(() => {}); h.restore() }
 })
 
-test('a cancel while the history is written keeps the earlier record', { timeout: 60_000 }, async () => {
+test('a cancel while the new thread is being opened keeps the earlier record', { timeout: 60_000 }, async () => {
   const store = createSessionStore()
   let texts = 0
   const h = harness('account-b', store, { sessionBinding: 'any', textPath: async () => { texts++; return new Response('{}') } })
@@ -91,10 +91,11 @@ test('a cancel while the history is written keeps the earlier record', { timeout
     const req = h.bridge.handle(
       body(user('history one'), { role: 'assistant', content: 'a1' }, user('history two'), { role: 'assistant', content: 'a2' }, user('the request')),
       { sessionKey: 's-1', signal: ac.signal })
-    await answerTurns(h, { untilText: 'history two' })
+    await until(() => h.sockets()[0]?.userMessages().length, 'the priming turn')
     ac.abort()
     const res = await req
     assert.equal(res?.status, 499)
+    assert.ok(!h.sockets()[0].userMessages().some((m) => m.text.includes('history one')), 'nothing of the conversation was sent')
     assert.equal(texts, 0, 'nothing is started for a client that left')
     const rec = store.peek(shared('s-1'))
     assert.equal(rec?.threadId, threadId)

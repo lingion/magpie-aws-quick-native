@@ -12,7 +12,7 @@
 //
 // Locks: after an empty turn, the next request with the same session id and a
 // rewritten history still resumes the thread it had, with only its new
-// message, and nothing is seeded.
+// message, and the history is not handed over again.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
@@ -140,7 +140,7 @@ test('an empty turn keeps the session-keyed thread for the next request', { time
     assert.match(retried.text, /now count the lines/, 'the new message is sent')
     assert.doesNotMatch(retried.text, /read the file/, 'the old history is not replayed')
     assert.ok(h.logs.some((l) => l.includes('by session id')), 'the thread was resumed by session id')
-    assert.ok(!h.logs.some((l) => l.includes('seeded')), 'nothing was replayed')
+    assert.ok(!h.logs.some((l) => l.includes('as a work log')), 'nothing was replayed')
     const socket = FakeSocket.socketOf?.(4) ?? FakeSocket.open[FakeSocket.open.length - 1]
     socket.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'twelve lines' } })
     socket.emit({ type: 'message_complete', thread_id: tid, payload: {} })

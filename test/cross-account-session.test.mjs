@@ -9,10 +9,9 @@
 // answered "none"). A plugin cannot pin a request to an account — the gateway
 // decides — so the session has to continue where it lands.
 //
-// Locks: a session id whose thread lives on another account does not replay
-// the transcript as one pasted block; the conversation is carried on as a
-// thread of this account, with every earlier message written as a turn of its
-// own (seedHistory), and the entry then names this account.
+// Locks: a session id whose thread lives on another account is carried on
+// in a thread of this account, which gets the conversation once as a work log
+// (workLog), and the entry then names this account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -112,7 +111,7 @@ function harness(identity, file, store, { sessionBinding = 'any' } = {}) {
 
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 
-test('a session moved to another account carries on as a thread of its own, not as one pasted record', { timeout: 60_000 }, async () => {
+test('a session moved to another account carries on in a thread of its own that gets the whole conversation', { timeout: 60_000 }, async () => {
   const file = join(mkdtempSync(join(tmpdir(), 'aqz-xacct-')), 'threads.json')
   const a = harness('account-a', file)
   let b
@@ -142,28 +141,21 @@ test('a session moved to another account carries on as a thread of its own, not 
     ]
     const second = b.bridge.handle({ model: 'smart', stream: false, tools: [tool('Read')], messages: history }, { sessionKey: 'sess-1' })
     const wsB = await until(() => b.sockets()[0], 'socket on the second account')
-    // The history is written turn by turn first; the request is the turn that
-    // carries the newest user message.
     const { tid: tidB } = await b.answerTurns(wsB, { untilText: 'second request' })
     wsB.emit({ type: 'text_delta', thread_id: tidB, payload: { delta: 'second answer' } })
     wsB.emit({ type: 'message_complete', thread_id: tidB, payload: {} })
     const out = (await (await second).json()).choices[0].message
     assert.equal(out.content, 'second answer')
 
-    // The conversation was written as turns of the new thread, one message at
-    // a time, never as a single "user:"/"assistant:" record: the model has to
-    // read it as what it did, not as somebody else's transcript.
     assert.ok(!b.logs.some((l) => l.includes('replaying into a new thread')), 'the transcript was not replayed as one block')
     // The bridge recognised that the thread belongs to another account. This
     // line is what tells the two paths apart: without it the request would
     // have been treated as a session with no thread at all, and the history
     // written blind.
     assert.ok(b.logs.some((l) => l.includes('is held by another account')), 'the cross-account thread was recognised')
-    const seeded = b.logs.find((l) => l.includes('seeded'))
-    assert.ok(seeded, 'the history was written into the new thread')
     const turns = wsB.userMessages()
-    assert.ok(turns.some((t) => String(t.text || '').includes('first request')), 'the earlier user turn is a turn of its own')
-    assert.equal(turns[turns.length - 1].text.trim().startsWith('second request'), true, 'the request turn carries the newest message')
+    assert.equal(turns.length, 2, 'the priming turn, then the conversation in one message')
+    for (const s of ['first request', 'first answer', 'My new message:\nsecond request']) assert.ok(turns[1].text.includes(s), s)
 
     // 3. The entry names this account now: the next turn here continues it
     //    instead of writing the history again.
@@ -174,7 +166,7 @@ test('a session moved to another account carries on as a thread of its own, not 
     wsB2.emit({ type: 'text_delta', thread_id: lastB.thread_id, payload: { delta: 'third answer' } })
     wsB2.emit({ type: 'message_complete', thread_id: lastB.thread_id, payload: {} })
     await third
-    assert.equal(b.logs.filter((l) => l.includes('seeded')).length, 1, 'the history was written once, not on every turn')
+    assert.equal(b.logs.filter((l) => l.includes('as a work log')).length, 1, 'the history was handed over once, not on every turn')
     assert.equal(lastB.thread_id, tidB, 'the third turn continues the thread the second account wrote')
   } finally {
     await a.bridge.close().catch(() => {})
