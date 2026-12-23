@@ -75,3 +75,11 @@ test('lifting never takes the only request away', () => {
   assert.deepEqual(convo, [only])
   assert.equal(lifted, '')
 })
+
+test('a first message that is all client context stays the same on every request', () => {
+  const skill = user('<project_context>\nfix the parser\n</project_context>')
+  const first = prepare([skill]).convo
+  assert.deepEqual(first, [skill])
+  assert.deepEqual(prepare([skill, assistant('on it'), user('and the tests')]).convo, [skill, assistant('on it'), user('and the tests')])
+  assert.deepEqual(prepare([user('<project_context>\nrules\n</project_context>'), skill, assistant('on it'), user('go')]).convo.slice(0, 1), first)
+})
