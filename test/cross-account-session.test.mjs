@@ -388,6 +388,9 @@ test('a carry that fails before it wrote any history puts both session keys back
     backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
     sessions: seen,
     identity: 'account-b',
+    // The record names no failure, so the default binding would refuse the
+    // request instead of carrying it, and nothing would be taken at all.
+    sessionBinding: 'any',
     log: (l) => b.logs.push(l),
   })
   b.logs = []

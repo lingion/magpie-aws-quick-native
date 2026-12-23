@@ -67,7 +67,10 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
           ...args,
           outpostMgr: { ensure: async () => outpost },
           sessions,
-          options: { ...opts, identity },
+          // The request's own options come along: the thread being handed over
+          // travels in them, and dropping it made this path start from the
+          // transcript while the bridge had already let go of the thread.
+          options: { ...opts, identity, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
         })
       },
       identity,
