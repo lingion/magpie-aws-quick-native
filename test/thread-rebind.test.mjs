@@ -165,15 +165,10 @@ test('a request continues the cached thread on a new device when its own is gone
 // thread with the transcript, and that replay is what the model answers as
 // somebody else's record ("Noted that a prior turn already ran this — but I
 // don't have a verified result from my own tool call for that", live
-// 2026-12-20). The call ids belong to the thread, not to the outpost: a new
-// device that binds the thread adopts them and delivers the results.
-//
-// One limit is not this test's to prove: an outpost that is already
-// unregistered cannot answer its call any more (Quick answers the same thread
-// with "SNCS outpost invoke error … 404", live probe8). That is why a device
-// waiting on a result is never closed for idleness or evicted (see
-// abandoned-device.test.mjs); a device that is gone anyway still keeps the
-// thread, which is all this bridge can do.
+// 2026-12-20). The calls went to the old device, and a tool_result from the
+// new one is refused ("SNCS outpost invoke error (400)", live 2026-12-23), so
+// the output goes on the thread as a message (see
+// restart-delivers-results.test.mjs).
 test('a thread waiting on a tool result rebinds to a new device instead of starting a new thread', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
@@ -196,12 +191,13 @@ test('a thread waiting on a tool result rebinds to a new device instead of start
         { role: 'tool', tool_call_id: 'call-1', content: 'file content' },
       ],
     })
-    // The new device binds the old thread and delivers the result on it: no
+    // The new device binds the old thread and tells the result on it: no
     // priming turn, no replay.
     const fresh = await until(() => FakeSocket.open[1], 'the new socket')
-    const result = await until(() => fresh.results()[0], 'the tool result on the new device')
-    assert.equal(result.tool_call_id, 'call-1')
-    const t2 = fresh.userMessages()[0]?.thread_id ?? oldTid
+    const told = await until(() => fresh.userMessages()[0], 'the output on the new device')
+    assert.match(told.text, /file content/)
+    assert.equal(fresh.results().length, 0, 'no tool_result from a device that was never asked')
+    const t2 = told.thread_id
     fresh.emit({ type: 'text_delta', thread_id: t2, payload: { delta: 'done' } })
     fresh.emit({ type: 'message_complete', thread_id: t2, payload: {} })
 
