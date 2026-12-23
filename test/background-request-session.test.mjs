@@ -11,12 +11,14 @@
 //  - a chat with tools never continues a thread recorded without tools, nor
 //    the other way round;
 //  - a background request leaves the chat's own record alone;
-//  - two requests without tools share a record only under the same system text.
+//  - two requests without tools share a record only under the same system text;
+//  - an answer that is only an empty code block is an empty turn (502).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
 import { createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
+import { isEmptyShell } from '../lib/empty-shell.mjs'
 
 const tick = () => new Promise((r) => setTimeout(r, 1))
 async function until(fn, what, ms = 20_000) {
@@ -154,3 +156,51 @@ test('the native path does not read the account of a background record', { timeo
     await bridge.close().catch(() => {})
   }
 }))
+
+test('what counts as an empty shell', () => {
+  for (const s of ['```json\n<br>\n```', '```\n```', '```', '<br>', '<br/>\n<br />', '\n```json\n', '~~~\n<BR>\n~~~\n']) assert.equal(isEmptyShell(s), true, JSON.stringify(s))
+  for (const s of ['```json\n{}\n```', '```\ndone\n```', 'done', 'json', 'a<br>b', '<b>bold</b>', '`x`', '```json\n<br>\n```\nDone.', '']) assert.equal(isEmptyShell(s), false, JSON.stringify(s))
+})
+
+const SHELL = ['```', 'json\n<b', 'r>\n', '```']
+for (const stream of [false, true]) {
+  test(`text path: an empty code block is an empty turn (stream=${stream})`, { timeout: 30_000 }, withHarness(async (h) => {
+    const { res, tid } = await h.ask({ stream, tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, SHELL)
+    assert.equal(res.status, 502)
+    const again = await h.ask({ tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+    assert.notEqual(again.tid, tid, 'the thread that produced it is not used again')
+  }))
+}
+
+test('text path: a real code block arrives whole', { timeout: 30_000 }, withHarness(async (h) => {
+  const { res } = await h.ask({ stream: true, tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, ['```', 'json\n', '{"a":1}\n', '```'])
+  assert.equal(res.status, 200)
+  const text = (await res.text()).split('\n\n').filter((b) => b.startsWith('data: {')).map((b) => JSON.parse(b.slice(6)).choices?.[0]?.delta?.content ?? '').join('')
+  assert.equal(text, '```json\n{"a":1}\n```')
+}))
+
+test('without tools an empty code block is the answer', { timeout: 30_000 }, withHarness(async (h) => {
+  const { res } = await h.ask({ messages: [{ role: 'user', content: 'an empty block please' }] }, '```\n```')
+  assert.equal(res.status, 200)
+}))
+
+for (const stream of [false, true]) {
+  test(`native: an empty code block is an empty turn (stream=${stream})`, { timeout: 30_000 }, withHarness(async (h) => {
+    const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+    try {
+      const pending = bridge.handle({ model: 'smart', stream, tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, { sessionKey: SID })
+      const ws = await until(() => FakeSocket.open[0], 'the socket')
+      await until(() => ws.userMessages().length >= 1, 'the priming turn')
+      const tid = ws.userMessages()[0].thread_id
+      ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
+      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+      await until(() => ws.userMessages().length >= 2, 'the request turn')
+      for (const delta of SHELL) ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta } })
+      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+      const res = await pending
+      const text = await res.text()
+      assert.ok(!text.includes('<br>'), text)
+      assert.ok(res.status === 502 || /空回复/.test(text), `${res.status} ${text}`)
+    } finally { await bridge.close().catch(() => {}) }
+  }))
+}
