@@ -202,8 +202,10 @@ cannot be turned into a claim that the machine is offline.
   text refers to it by that name and id only.
 - The app version is read from this repo's own `lib/handler.mjs` at load
   time, and the surface follows the machine the tools actually run on:
-  `QUICK_WORK_DESKTOP_MAC` on macOS, `_WINDOWS` on Windows, `_LINUX` on
-  Linux, with the client's own environment block taking precedence. Both the
+  `QUICK_WORK_DESKTOP_MAC` on macOS and `_WINDOWS` on Windows, with the
+  client's own environment block taking precedence. Quick has no Linux
+  client: `_LINUX` is refused with HTTP 401 Unsupported surface type (a 502
+  on the plugin side), so Linux announces `_WINDOWS`. Both the
   bridge and the text-convention path present the same desktop client on the
   same OAuth session. Announcing the vendor's Windows default on a Mac made
   the model read the client's own macOS history as an environment mismatch

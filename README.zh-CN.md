@@ -136,7 +136,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 指令抬升 | AGENTS.md / CLAUDE.md 与环境块走应用指令通道 |
 | 上游代码 | 登录、账号、用量、线程复用、配额路由、兜底跑在复制来的 magpie-aws-quick 0.1.21 代码上 |
 | 中性身份 | 设备名 `QuickWay Client 1` 到 `4`；发给厂商的任何内容不出现网关名字 |
-| 客户端标识 | appVersion 加载时读本仓库的 `lib/handler.mjs`；surfaceType 跟随工具真正所在的机器（macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报 `_WINDOWS`，Linux 报 `_LINUX`），客户端环境块写了平台时以它为准。固定报 Windows 会让 Mac 上的历史被模型判成环境不匹配 |
+| 客户端标识 | appVersion 加载时读本仓库的 `lib/handler.mjs`；surfaceType 跟随工具真正所在的机器（macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报 `_WINDOWS`），客户端环境块写了平台时以它为准。Quick 没有 Linux 客户端，`_LINUX` 在握手就被拒（HTTP 401 Unsupported surface type，插件侧表现为 502），所以 Linux 报 `_WINDOWS`。固定报 Windows 会让 Mac 上的历史被模型判成环境不匹配 |
 | 设备槽位 | 按主机加槽位确定性生成（至多 4 个）；同一安装的所有宿主共用一张租约表，更新期间新旧宿主不会占同一槽位；重启复用同批 id；槽位等注销落定才复用 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
 | 线程复用 | 以回答正常结束的线程保持打开，下一次请求只发新消息就接着聊。历史存在 Quick 服务端，模型读到的是自己这个会话的上下文，不是粘进来的一段记录。线程按内容链、客户端会话 id、或它刚给出的那条回复找回；宿主重启、设备消失（重绑到新设备）、客户端改写自己的历史之后都还能接上 |
@@ -169,7 +169,9 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
   和设备 id。
 - 客户端标识在加载时从本仓库的 `lib/handler.mjs` 读取，surface 跟随工具
   真正所在的机器：macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报
-  `_WINDOWS`，Linux 报 `_LINUX`，客户端环境块写了平台时以它为准。本桥和
+  `_WINDOWS`，客户端环境块写了平台时以它为准。Quick 没有 Linux 客户端，
+  `_LINUX` 会以 401 Unsupported surface type 被拒（插件侧是 502），
+  所以 Linux 报 `_WINDOWS`。本桥和
   文字约定通道读同一个文件，同一 OAuth 会话上呈现同一个桌面客户端。上游的
   `surfaceType` / `appVersion` 选项在这里同样生效。在 Mac 上报厂商默认的
   Windows，会让模型把客户端自己的 macOS 历史判成环境不匹配而拒绝接续。
