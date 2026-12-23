@@ -50,7 +50,7 @@ test('two processes refreshing one account spend the token once', async () => {
 
 test('a process that still remembers a spent token reads the new one', async () => {
   const dir = dirFor(); const iss = issuer()
-  createSessionStore({ dir }).set('a', record('rt-0', 121))
+  createSessionStore({ dir }).set('a', record('rt-0', 125))
   const x = host(dir, 'a', iss)
   await x.backend.session()
   x.store.set('a', record('rt-9', 3600))

@@ -81,26 +81,15 @@ function harness(bridgeOpts = {}) {
     ...bridgeOpts,
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
-  // Answer each turn as it is sent — the priming turn, then one turn per
-  // replayed history message — and stop before the request turn, which the
-  // test drives itself. `historyTurns` is how many earlier messages the
-  // bridge will write into the thread (see seedHistory: every user and
-  // assistant message before the final user message).
-  const primeAndWait = async ({ historyTurns = 0 } = {}) => {
+  // Answer the priming turn and stop at the request turn, which the test
+  // drives itself.
+  const primeAndWait = async () => {
     const ws = await until(() => FakeSocket.open[0], 'socket')
     await until(() => ws.userMessages().length >= 1, 'the priming turn')
     const tid = ws.userMessages()[0].thread_id
     ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    for (let i = 0; i < historyTurns; i++) {
-      await until(() => ws.userMessages().length >= 2 + i, `history turn ${i + 1}`)
-      const m = ws.userMessages()[1 + i]
-      assert.equal(m.thread_id, tid, 'the history is written on the same thread')
-      assert.doesNotMatch(m.text, /^user: |^assistant: /m, 'a written turn is not a pasted transcript')
-      ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'noted' } })
-      ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    }
-    await until(() => ws.userMessages().length >= 2 + historyTurns, 'the request turn')
+    await until(() => ws.userMessages().length >= 2, 'the request turn')
     return { ws, tid }
   }
   return { bridge, logs, restore, primeAndWait }
@@ -226,32 +215,23 @@ test('clip archive writes dropped turns to disk and points the frame at them', (
   }
 })
 
-test('a new thread receives the user turns as turns of their own and never its own replies as user text', { timeout: 30_000 }, async () => {
+test('a new thread gets a long conversation in one message, with the dropped part in the clip file', { timeout: 30_000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'native-clip-'))
   const prev = process.env.MAGPIE_QUICK_CLIP_DIR
   process.env.MAGPIE_QUICK_CLIP_DIR = dir
   const h = harness({ clipArchive: true })
   try {
-    // Only the user's own words are written into the thread: a user turn
-    // carrying the model's own earlier reply is what it answered "this is my
-    // own output wrapped up as user input" on a live account.
-    const historyTurns = bigConvo().filter((m) => m.role === 'user').length - 1
     const pending = h.bridge.handle(request(bigConvo(), [tool('Bash')]))
-    const { ws, tid } = await h.primeAndWait({ historyTurns })
+    const { ws, tid } = await h.primeAndWait()
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'done' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const res = await pending
     assert.equal(res.status, 200)
     const msgs = ws.userMessages()
-    // One priming turn, then the user's earlier messages as turns of their
-    // own, and the request as a plain user message. No turn is a transcript,
-    // and no turn carries the model's own earlier reply.
-    assert.ok(msgs.length > 3, 'the history was written as several turns')
-    const turns = msgs.slice(1)
-    assert.ok(turns.every((m) => !/^user: |^assistant: /m.test(m.text ?? '')), 'no turn is a pasted transcript')
-    assert.ok(turns.every((m) => m.thread_id === tid), 'one thread')
-    assert.ok(turns.every((m) => !/old-reply-\d/.test(m.text ?? '')), 'the model never gets its own reply back as user text')
-    assert.equal(turns[turns.length - 1].text.split('\n')[0], 'now continue', 'the request is the newest user message alone')
+    assert.equal(msgs.length, 2, 'the priming turn, then one message')
+    assert.equal(msgs[1].thread_id, tid, 'one thread')
+    assert.match(msgs[1].text, /now continue/, 'the newest message is there')
+    assert.match(msgs[1].text, /Full text on disk: /, 'the note points at the file with the dropped part')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

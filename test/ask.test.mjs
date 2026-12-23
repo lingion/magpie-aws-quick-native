@@ -112,9 +112,6 @@ test('text about the markup is left alone', async () => {
   for (const text of [
     'The plugin turns `<decision question="Q">` into a dialog.',
     `Example:\n\n\`\`\`xml\n${card}\n\`\`\`\nThat is all.`,
-    'An unfinished <decision question="Q">\n<option>A</option>',
-    '<decision question="Only one?">\n<option>A</option>\n</decision>',
-    '<decision question="Q">\nwords\n<option>A</option><option>B</option>\n</decision>',
     'A <decisionTree> and a <',
     'if a <decision then b',
   ]) {
@@ -136,7 +133,7 @@ test('an answer with another tool call keeps that call and shows the choice as t
 
 test('a stream that breaks off or fails loses no text', async () => {
   const r = await readSse(await prepareAsk(body([CLIENTS.claude]), { memo: createAskMemo() }).convert(sse([`A. ${card} B`], null)))
-  assert.match(r.text, /^A\. Which store\?[\s\S]*SQLite — On disk B$/)
+  assert.match(r.text, /^A\. \n\nWhich store\?[\s\S]*SQLite — On disk B$/)
   assert.equal(r.calls.length, 0)
   const failed = new Response('{"error":{"message":"x"}}', { status: 429 })
   assert.equal(await prepareAsk(body([CLIENTS.claude])).convert(failed), failed)
@@ -330,8 +327,31 @@ test('Codex: a dialog that only Plan mode allows is used in Plan mode only', () 
   assert.equal(of(developer(normal)), 'request_user_input')
 })
 
-test('Codex desktop: the question tool it names without listing it is called by its plain name', async () => {
-  const messages = developer(DEFERRED)
+const PLAN = '<collaboration_mode># Plan Mode (Conversational)\n</collaboration_mode>'
+
+test('Codex desktop: outside Plan mode the choice stays in the answer, next to its findings', async () => {
+  // The desktop app names message_user in every mode and refuses the dialog in
+  // Default mode, which it does not mention in the request.
+  const normal = '<collaboration_mode># Collaboration Mode: Default\n</collaboration_mode>'
+  for (const messages of [developer(DEFERRED), developer(`${DEFERRED}\n${normal}`), developer(`${PLAN}\n${DEFERRED}\n${normal}`)]) {
+    assert.equal(askToolOf([READ], messages), null)
+    assert.equal(choiceNote([READ], messages), '')
+    const out = await readSse(await prepareAsk(body([], messages), { memo: createAskMemo() }).convert(sse([`Bug 1 is in A.swift.\n\n${card}`])))
+    assert.equal(out.calls.length, 0)
+    assert.match(out.text, /Bug 1 is in A\.swift\.[\s\S]*1\. Redis/)
+  }
+})
+
+test('after a refused dialog the model repeats its findings in the language of the conversation', async () => {
+  const memo = createAskMemo()
+  const { calls: [c] } = await readSse(await prepareAsk(body([CLIENTS.codex]), { memo }).convert(sse([card])))
+  const next = prepareAsk(body([CLIENTS.codex], back(c, '', 'request_user_input is unavailable in Default mode')), { memo })
+  assert.match(next.body.messages.at(-1).content, /same language/)
+  assert.match(next.body.messages.at(-1).content, /findings/)
+})
+
+test('Codex desktop in Plan mode: the question tool it names without listing it is called by its plain name', async () => {
+  const messages = developer(`${DEFERRED}\n${PLAN}`)
   const p = prepareAsk(body([], messages), { memo: createAskMemo() })
   const out = await readSse(await p.convert(sse([card])))
   assert.equal(out.calls[0].function.name, 'request_user_input')
@@ -442,4 +462,352 @@ test('an option that does not fit the dialog keeps its description', async () =>
 test('a header is not cut in the middle of a character', async () => {
   const { header } = argsOf((await ask(CLIENTS.claude, card.replace('Which store?', '选择数据库方案和缓存方🚀案吧'))).calls[0]).questions[0]
   assert.equal(header, '选择数据库方案和缓存方')
+})
+
+// The live answer of 2026-12-23 (Codex): a wrapper around the blocks, and a
+// last block that only the wrapper's end tag closes.
+const wrapped = '两点想确认：\n\n<decisions>\n<decision question="图标如何处理？">\n<option description="加一条文案">加提示说明</option>\n<option description="保持现状">暂不处理</option>\n</decision>\n<decision question="预览按哪个方向修？">\n<option description="渲染示例课程">加入示例</option>\n<option description="先排查">先修 bug</option>\n<option description="两个都做">两个都做</option>\n</decisions>'
+const TAGS = /<\/?(?:decision|option|question)/i
+const everyWay = async (tool, text) => {
+  const outs = []
+  for (const parts of [[text], text.split(''), text.match(/[\s\S]{1,7}/g)]) {
+    const memo = createAskMemo()
+    outs.push({ ...await readSse(await prepareAsk(body(tool ? [tool] : []), { memo }).convert(sse(parts))), memo })
+  }
+  const res = await prepareAsk(body(tool ? [tool] : []), { memo: createAskMemo() }).convert(json(text))
+  const m = (await res.json()).choices[0].message
+  outs.push({ text: m.content, calls: m.tool_calls ?? [] })
+  return outs
+}
+
+test('blocks inside a wrapper, the last one closed only by the wrapper, become the dialog', async () => {
+  for (const r of await everyWay(CLIENTS.codex, wrapped)) {
+    assert.equal(r.text.trim(), '两点想确认：')
+    assert.deepEqual(argsOf(r.calls[0]).questions.map((q) => [q.question, q.options.length]), [['图标如何处理？', 2], ['预览按哪个方向修？', 3]])
+  }
+})
+
+test('without a dialog the wrapped blocks are two separate lists with no tags', async () => {
+  for (const r of await everyWay(null, wrapped)) {
+    assert.equal(r.text.trimEnd(), '两点想确认：\n\n图标如何处理？\n\n1. 加提示说明 — 加一条文案\n2. 暂不处理 — 保持现状\n\n预览按哪个方向修？\n\n1. 加入示例 — 渲染示例课程\n2. 先修 bug — 先排查\n3. 两个都做 — 两个都做')
+    if (r.memo) {
+      const back = restoreAsked([{ role: 'assistant', content: r.text }], r.memo)
+      assert.equal(back.messages[0].content, wrapped)
+    }
+  }
+})
+
+test('a choice with slips in its markup is still asked, and no tag is shown', async () => {
+  const o = '<option>A</option>\n<option>B</option>'
+  const forms = {
+    'no end tag': `<decision question="Q?">\n${o}`,
+    'wrapper as the block': `<decisions question="Q?">\n${o}\n</decisions>`,
+    'wrapper and <question>': `<decisions>\n<question>Q?</question>\n${o}\n</decisions>`,
+    'two end tags': `<decision question="Q?">\n${o}\n</decision>\n</decision>`,
+    'end tag with a space': `<decision question="Q?">\n${o}\n</decision >`,
+    'options in a list tag': `<decision question="Q?">\n<options>\n${o}\n</options>\n</decision>`,
+    'options without end tags': '<decision question="Q?">\n<option>A\n<option>B\n</decision>',
+    'question as text': `<decision>\nQ?\n${o}\n</decision>`,
+    'wrapper on one line': `<decisions><decision question="Q?">${o}</decision></decisions>`,
+  }
+  for (const [name, text] of Object.entries(forms)) {
+    for (const r of await everyWay(CLIENTS.codex, `Hi.\n\n${text}`)) {
+      assert.equal(r.text.trim(), 'Hi.', name)
+      const [q] = argsOf(r.calls[0]).questions
+      assert.deepEqual([q.question, q.options.map((x) => x.label)], ['Q?', ['A', 'B']], name)
+    }
+    for (const r of await everyWay(null, `Hi.\n\n${text}`)) assert.equal(r.text.trim(), 'Hi.\n\nQ?\n\n1. A\n2. B', name)
+  }
+})
+
+test('quotes inside a quoted question do not break the block', async () => {
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="用 "A" 方案吗？" multiple="true">\n<option description="选 "A" 更快">是</option>\n<option>否</option>\n</decision>')) {
+    const [q] = argsOf(r.calls[0]).questions
+    assert.match(q.question, /^用 "A" 方案吗？/)
+    assert.equal(q.options[0].description, '选 "A" 更快')
+  }
+})
+
+test('words between the options stay visible, and a single option is a list', async () => {
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Q?">\nMind the cost.\n<option>A</option>\n<option>B</option>\n</decision>')) {
+    assert.equal(r.text.trim(), 'Mind the cost.')
+    assert.equal(r.calls.length, 1)
+  }
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Only one?">\n<option>A</option>\n</decision>')) {
+    assert.equal(r.text.trim(), 'Only one?\n\n1. A')
+    assert.equal(r.calls.length, 0)
+  }
+})
+
+test('text after a block that was never closed is kept as text', async () => {
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Q?">\n<option>A</option>\n<option>B</option>\n\nTell me which.')) {
+    assert.equal(r.text.trim(), 'Tell me which.')
+    assert.equal(r.calls.length, 1)
+  }
+})
+
+test('a mention of the wrapper is prose', async () => {
+  for (const text of ['Use <decisions> around them and </decisions> after.', '`<decisions>` is a tag', '```\n<decisions>\n</decisions>\n```', 'a <decisions', 'a </decisions>']) {
+    for (const r of await everyWay(CLIENTS.codex, text)) assert.equal(r.text, text)
+  }
+})
+
+test('the live Codex answer: the question written as text stays, the block is asked', async () => {
+  const live = '<decisions>\n问题一（透明图标下小色标变单色）如何处理？\n\n1. 加提示说明，不改代码 — 在设置里加一条文案提示用户这是 iOS 系统限制，不去动渲染代码\n2. 暂不处理 — 不做任何改动，保持现状\n<decision question="问题二（预览为空）优先按哪个方向修？">\n<option description="当预览数据为空（无课表或当天无课）时，渲染一份示例/占位课程数据，而不是空白">加入示例课表预览</option>\n<option description="先专项排查并修复 banner 与课程列表不一致（最近有课日但课程列表为空）这个具体 bug">先修 banner/课程数据不一致的具体 bug</option>\n<option description="两个都做">两个都做</option>\n</decisions>'
+  for (const text of [live, live.replace('<decisions>\n', '<decisions> ').replace('现状\n<decision', '现状<decision')]) {
+    for (const r of await everyWay(CLIENTS.codex, text)) {
+      assert.match(r.text, /^问题一[\s\S]*保持现状\s*$/)
+      const [q] = argsOf(r.calls[0]).questions
+      assert.equal(q.question, '问题二（预览为空）优先按哪个方向修？')
+      assert.equal(q.options.length, 3)
+    }
+    for (const r of await everyWay(null, text)) {
+      assert.doesNotMatch(r.text, TAGS)
+      assert.match(r.text, /保持现状\n\n问题二（预览为空）优先按哪个方向修？\n\n1\. 加入示例课表预览 — [\s\S]*3\. 两个都做/)
+    }
+  }
+})
+
+test('a long answer with many tags does not stall', async () => {
+  const t = Date.now()
+  for (const s of ['<decision question="a" '.repeat(100), `<decision question="${'"'.repeat(2000)}`, '<decisions>\n'.repeat(100), '<decision question="Q">\n<option>A'.repeat(100)]) {
+    await everyWay(CLIENTS.codex, s)
+  }
+  assert.ok(Date.now() - t < 5000, `${Date.now() - t} ms`)
+})
+
+test('sloppy cards found in review: tags are gone and every option is there', async () => {
+  const o = '<option description="d1">A</option>\n<option>B</option>'
+  for (const text of [
+    `<decision>Q?\n${o}\n</decision>`,
+    `<decision title="T">Q?\n${o}\n</decision>`,
+    `<decisions title="Q?">\n${o}\n</decisions>`,
+    `<decisions>\nQ?\n${o}\n</decisions>`,
+    `<decision>\n<decision question="Q?">\n${o}\n</decision>\n</decision>`,
+    `<decision question="Q?" multiple=true>\n${o}\n</decision>`,
+    `<decision question="Q?" multiple>\n${o}\n</decision>`,
+    `<decision question="Q?", multiple="true">\n${o}\n</decision>`,
+    `<decision question=Q?>\n${o}\n</decision>`,
+    `<decision question=“Q?”>\n${o}\n</decision>`,
+    `<decision question="Q?">\n<option recommended description="d1">A</option>\n<option>B</option>\n</decision>`,
+    `<decision>\n<question id="1">Q?</question>\n${o}\n</decision>`,
+    `<decision>\n<question text="Q?"/>\n${o}\n</decision>`,
+    `<decision question="Q?">\n<options>\n${o}\n</options>`,
+    `<decision question="Q?">\n${o}\n</question>`,
+    '<decision question="Q?">\n<option description="d1">A</decision>\n<option>B</option>\n</decision>',
+    '<decision question="Q?">\n<option description="d1">\nA\n<option>\nB\n</decision>',
+    '<decision question="Q?">\n<option>A</option> - d1\n<option>B</option>\n</decision>',
+    ...['</deci', '</decision', '\n<option descr'].map((cut) => `<decision question="Q?">\n${o}${cut}`),
+    '<decision question="Q?">\n<option description="d1">A</option>\n<option>B</opt',
+    `<decisions>\n<decision question="Q?">\n${o}\n</decision>\n</decisi`,
+  ]) {
+    for (const r of await everyWay(CLIENTS.codex, `Hi.\n\n${text}`)) {
+      assert.equal(r.calls.length, 1, text)
+      assert.equal(r.text.trim(), 'Hi.', text)
+      const [q] = argsOf(r.calls[0]).questions
+      assert.match(q.question, /^Q\?/, text)
+      assert.doesNotMatch(q.question, /[<>"]/, text)
+      assert.deepEqual(q.options.map((x) => [x.label, x.description || '']), [['A', 'd1'], ['B', '']], text)
+    }
+    for (const r of await everyWay(null, `Hi.\n\n${text}`)) assert.equal(r.text.trim(), 'Hi.\n\nQ?\n\n1. A — d1\n2. B', text)
+  }
+})
+
+test('what a wrapper says is kept, and options without a question get one', async () => {
+  const o = '<option>甲</option>\n<option>乙</option>'
+  for (const r of await everyWay(CLIENTS.codex, `<decisions title="Setup">\n<decision question="Q?">\n${o}\n</decision>\n</decisions>`)) {
+    assert.equal(r.text.trim(), 'Setup')
+    assert.equal(r.calls.length, 1)
+  }
+  for (const r of await everyWay(CLIENTS.codex, `<decisions>\n${o}\n</decisions>`)) assert.equal(argsOf(r.calls[0]).questions[0].question, '请选择')
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Which port?"></decision>')) assert.equal(r.text.trim(), 'Which port?')
+})
+
+test('labels may name tags and hold a "<"', async () => {
+  for (const [body, labels] of [
+    ['<option description="native">Use <option> elements</option>\n<option>B</option>', ['Use <option> elements', 'B']],
+    ['<option>Render <option value="x"> per item</option>\n<option>B</option>', ['Render <option value="x"> per item', 'B']],
+    ['<option><decision></option>\n<option></decision></option>', ['<decision>', '</decision>']],
+    ['<option>x < 5\n<option>List<String>', ['x < 5', 'List<String>']],
+  ]) {
+    for (const r of await everyWay(CLIENTS.codex, `<decision question="Fix </decision> or <decisions>?">\n${body}\n</decision>`)) {
+      const [q] = argsOf(r.calls[0]).questions
+      assert.equal(q.question, 'Fix </decision> or <decisions>?')
+      assert.deepEqual(q.options.map((x) => x.label), labels)
+      assert.equal(r.text.trim(), '')
+    }
+  }
+})
+
+test('prose about the tags keeps them, also after a real block', async () => {
+  for (const text of [
+    'The model wraps its cards in <decisions>\nand closes them with a matching tag.',
+    '<decisions> is the wrapper, and </decisions> its end tag.',
+    'Tags:\n- <decisions>\n- <decision>\n- <option>\n',
+    'Write <decision question="..."> and then <option>label</option> for each one, then stop.',
+    'Write <decision question="Pick one"><option>Yes</option></decision> at the end.',
+    'The <decision> tag holds <option>label</option> entries, and ends with </decision>. That is all.',
+  ]) {
+    for (const r of await everyWay(CLIENTS.codex, text)) assert.equal(r.text, text)
+  }
+  for (const end of ['I left out </decisions> on purpose.', 'The </decision> tag ends it.']) {
+    for (const tool of [null, CLIENTS.codex]) for (const r of await everyWay(tool, `${card}\n\n${end}`)) assert.ok(r.text.endsWith(end), r.text)
+  }
+})
+
+test('a block over the size limit is text however it arrives', async () => {
+  const text = `<decision question="Q?">\n<option description="${'d '.repeat(9000)}">A</option>\n<option>B</option>\n</decision>`
+  for (const parts of [[text], text.match(/[\s\S]{1,50}/g)]) {
+    const r = await readSse(await prepareAsk(body([CLIENTS.codex]), { memo: createAskMemo() }).convert(sse(parts)))
+    assert.equal(r.text, text)
+  }
+})
+
+test('a lone tag does not hold back a long text', async () => {
+  const text = `Tag:\n<decision>\n${'Now an explanation follows. '.repeat(60)}`
+  const r = await readSse(await prepareAsk(body([CLIENTS.codex]), { memo: createAskMemo() }).convert(sse(text.split(''))))
+  assert.equal(r.text, text)
+  assert.ok(Math.max(...r.texts.map((t) => t.length)) < 750)
+})
+
+test('lost quotes, unknown attributes and wrong end tags keep every option', async () => {
+  const o = '<option description="d1">A</option>\n<option description="d2">B</option>'
+  for (const text of [
+    `<decision question="Q?" allow-custom>\n${o}\n</decision>`,
+    `<decision question="Q?" id="s" optional>\n${o}\n</decision>`,
+    `<decision question="Q?"id="s">\n${o}\n</decision>`,
+    `<decision question="Q?>\n${o}\n</decision>`,
+    `<decision question="Q?”>\n${o}\n</decision>`,
+    '<decision question="Q?">\n<option description="d1" 推荐>A</option>\n<option description="d2" disabled>B</option>\n</decision>',
+    '<decision question="Q?">\n<option description="d1>A</option>\n<option description="d2">B</option>\n</decision>',
+    '<decision question="Q?">\n<option description="d1">A</options>\n<option description="d2">B</question>\n</decision>',
+    '<decision question="Q?">\n<option title="A" description="d1"/>\n<option name="B" description="d2"/>\n</decision>',
+    '<decision question="Q?">\n1. <option description="d1">A</option>\n2. <option description="d2">B</option>\n</decision>',
+    '<decision question="Q?">\n<option><label>A</label><description>d1</description></option>\n<option description="d2">B</option>\n</decision>',
+    `<decision question="Q?">\n${o}\n<decision>`,
+    `<decision question="Q?">\n${o}\n</decision>\n<decisions>\n</decisions>`,
+  ]) {
+    for (const r of await everyWay(CLIENTS.codex, `Hi.\n\n${text}`)) {
+      assert.equal(r.calls.length, 1, text)
+      assert.equal(r.text.trim(), 'Hi.', text)
+      const [q] = argsOf(r.calls[0]).questions
+      assert.equal(q.question, 'Q?', text)
+      assert.deepEqual(q.options.map((x) => [x.label, x.description]), [['A', 'd1'], ['B', 'd2']], text)
+    }
+  }
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Q?">\n<option>A</option>\n<option>B</decision>\n<option>C</option>\n</decision>')) {
+    assert.deepEqual(argsOf(r.calls[0]).questions[0].options.map((x) => x.label), ['A', 'B', 'C'])
+  }
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="给 <div class="x"> 加 id="y" 吗？">\n<option>是</option>\n<option>否</option>\n</decision>')) {
+    assert.equal(argsOf(r.calls[0]).questions[0].question, '给 <div class="x"> 加 id="y" 吗？')
+  }
+})
+
+test('several questions in one wrapper stay apart', async () => {
+  const o = (a, b) => `<option>${a}</option>\n<option>${b}</option>`
+  for (const r of await everyWay(CLIENTS.codex, `<decisions>\n<question>Q1?</question>\n${o('A', 'B')}\n<question>Q2?</question>\n${o('C', 'D')}\n</decisions>`)) {
+    assert.deepEqual(argsOf(r.calls[0]).questions.map((q) => [q.question, q.options.map((x) => x.label)]), [['Q1?', ['A', 'B']], ['Q2?', ['C', 'D']]])
+    assert.equal(r.text.trim(), '')
+  }
+  for (const r of await everyWay(null, '<decision question="哪个端口？"/>\n\n默认 3000。')) assert.equal(r.text, '哪个端口？\n\n默认 3000。')
+})
+
+test('code after a block without an end tag is not part of it', async () => {
+  const open = '<decision question="Q?">\n<option>A</option>\n<option>B</option>'
+  for (const tail of [
+    '用法：\n\n```html\n<select>\n  <option value="a">A2</option>\n</select>\n```\n\n选好告诉我。',
+    '如果选 A，我会改 `<option>` 的解析；选 B 就只处理 `</decision>`。',
+    '示例：\n\n```xml\n<decision question="Z">\n<option>x</option>\n<option>y</option>\n</decision>\n```',
+  ]) {
+    for (const start of [open, '<decision question="Q?">\n<option>A\n<option>B']) {
+      for (const r of await everyWay(CLIENTS.codex, `${start}\n\n${tail}`)) {
+        assert.deepEqual(argsOf(r.calls[0]).questions[0].options.map((x) => x.label), ['A', 'B'])
+        assert.equal(r.text.trim(), tail)
+      }
+      for (const r of await everyWay(null, `${start}\n\n${tail}`)) assert.equal(r.text, `Q?\n\n1. A\n2. B\n\n${tail}`)
+    }
+  }
+})
+
+test('sentences and examples about the markup stay as written', async () => {
+  for (const text of [
+    '修复说明：\n\n<decision> 标签必须带 question 属性，<option> 是选项。\n\n测试已通过。',
+    '<decision question="Q"> opens the block, then add <option>label</option> lines, and </decision> closes it.',
+    'The syntax:\n\n<decision question="...">\n<option description="...">label</option>\n</decision>\n\nPut it at the end.',
+    'Schema:\n<decision question="Q">\n  <option description="D">Label</option>\n  ...\n</decision>\n\nwhere Q is the question.',
+  ]) {
+    for (const tool of [null, CLIENTS.codex]) for (const r of await everyWay(tool, text)) assert.equal(r.text, text)
+  }
+  for (const [before, after] of [['<decision> 标签现在允许缺少结尾。\n\n', ''], ['', '\n\n</option> 需要闭合。'], ['', '\n\n</decision> closes it, and </option> ends an option.']]) {
+    for (const r of await everyWay(CLIENTS.codex, before + card + after)) {
+      assert.equal(r.calls.length, 1)
+      assert.equal(r.text.trim(), (before + after).trim())
+    }
+  }
+})
+
+test('text between two cards is shown once, and the second card is still asked', async () => {
+  const o = '<option description="d1">甲</option>\n<option description="d2">乙</option>'
+  const bare = '<option>甲\n<option>乙'
+  for (const text of [
+    `<decision question="Q1?">\n${o}\n\n另外，第二点：\n\n<decision question="Q2?">\n${o}\n</decision>`,
+    `<decision question="Q1?">\n${bare}\n\n另外，第二点：\n\n<decision question="Q2?">\n${o}\n</decision>`,
+    `<decisions>\n<question>Q1?</question>\n${o}\n\n另外，第二点：\n\n<question>Q2?</question>\n${o}\n</decisions>`,
+  ]) {
+    for (const r of await everyWay(CLIENTS.codex, text)) {
+      assert.deepEqual(argsOf(r.calls[0]).questions.map((q) => [q.question, q.options.map((x) => x.label)]), [['Q1?', ['甲', '乙']], ['Q2?', ['甲', '乙']]], text)
+      assert.equal(r.text.trim(), '另外，第二点：', text)
+    }
+    for (const r of await everyWay(null, text)) {
+      assert.equal(r.text.split('另外').length, 2, text)
+      assert.ok(r.text.indexOf('乙') < r.text.indexOf('另外') && r.text.indexOf('另外') < r.text.indexOf('Q2?'), r.text)
+    }
+  }
+  // Words behind the last option belong to it, and are not repeated either.
+  for (const r of await everyWay(CLIENTS.codex, `<decision question="Q1?">\n<option>甲</option>\n<option>乙</option> 推荐\n\n<decision question="Q2?">\n${o}\n</decision>`)) {
+    assert.equal(r.text.trim(), '')
+    assert.equal(argsOf(r.calls[0]).questions[0].options[1].description, '推荐')
+  }
+})
+
+test('a sentence that names the tags after an unclosed card stays whole', async () => {
+  for (const options of ['<option description="d1">甲</option>\n<option description="d2">乙</option>', '<option description="d1">甲\n<option description="d2">乙']) {
+    for (const tail of ['说明：我把 <option> 和 </option> 都处理了，\n并且 </decision> 也是。', '说明：缺少 </option> 也没事。', '说明：缺少 </decision> 也没事。']) {
+      for (const r of await everyWay(CLIENTS.codex, `<decision question="Q1?">\n${options}\n\n${tail}`)) {
+        assert.deepEqual(argsOf(r.calls[0]).questions[0].options.map((x) => [x.label, x.description]), [['甲', 'd1'], ['乙', 'd2']], tail)
+        assert.equal(r.text.trim(), tail)
+      }
+    }
+  }
+  // Words before the end tag alone do not make it a sentence.
+  for (const r of await everyWay(CLIENTS.codex, '<decision question="Q1?">\n<option>甲</option>\n<option>乙</option>\n\n请选一个。</decision>\n\n谢谢。')) {
+    assert.equal(r.text.replace(/\s+/g, ''), '请选一个。谢谢。')
+  }
+})
+
+test('an answer cut right after a "<" shows no stray "<"', async () => {
+  const text = '确认：\n\n<decision question="Q1?">\n<option description="d1">甲</option>\n<option description="d2">乙</option>\n</decision>\n<'
+  for (const s of [text, text.slice(0, text.indexOf('</decision>') + 1), text.slice(0, text.lastIndexOf('</option>') + 1)]) {
+    for (const r of await everyWay(CLIENTS.codex, s)) {
+      assert.equal(r.text.trim(), '确认：', s)
+      assert.deepEqual(argsOf(r.calls[0]).questions[0].options.map((x) => x.label), ['甲', '乙'], s)
+    }
+  }
+  for (const r of await everyWay(CLIENTS.codex, 'if a <')) assert.equal(r.text, 'if a <')
+})
+
+test('an option of several paragraphs keeps the options behind it', async () => {
+  const text = 'Pick one:\n\n<decision question="Which?">\n<option>A</option>\n<option>B\n\nMore on B.</option>\n<option>C\n\nMore on C.</option>\n</decision>'
+  for (const r of await everyWay(CLIENTS.codex, text)) {
+    assert.deepEqual(argsOf(r.calls[0]).questions.map((q) => q.options.length), [3])
+    assert.doesNotMatch(r.text, TAGS)
+  }
+})
+
+test('blank lines in a code sample stay when a block becomes a dialog', async () => {
+  const code = '```\none\n\n\n\ntwo\n```'
+  for (const r of await everyWay(CLIENTS.codex, `${code}\n\n${card}\n\nThat is all.`)) {
+    assert.equal(r.calls.length, 1)
+    assert.equal(r.text, `${code}\n\nThat is all.`)
+  }
 })
