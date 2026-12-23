@@ -147,7 +147,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 中性身份 | 设备名是 `QuickWay` 加会话标签；发给厂商的任何内容不出现网关名字 |
 | 客户端标识 | appVersion 加载时读本仓库的 `lib/handler.mjs`；surfaceType 跟随工具真正所在的机器（macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报 `_WINDOWS`），客户端环境块写了平台时以它为准。Quick 没有 Linux 客户端，`_LINUX` 在握手就被拒（HTTP 401 Unsupported surface type，插件侧表现为 502），所以 Linux 报 `_WINDOWS`。固定报 Windows 会让 Mac 上的历史被模型判成环境不匹配 |
 | 会话设备 | 一个窗口一台设备：主对话和每个子代理各有自己的设备（同时最多 5 台），以会话 id 命名（`...abcdef` 对应 `QuickWay ABCDEF`）。重新绑定、腾位和重启都不改变名称和 id。到达本会话连接的设备调用，不管写的是哪台设备，都在本会话自己的设备上执行；对不上任何工具的名字会立刻收到正确名称。同一安装的所有宿主共用一张租约表，两个宿主不会同时占一台设备；已退出宿主留下的设备会被清掉 |
-| 询问弹窗 | 回答末尾以 `<decision>` 块写出的选择题，会改成客户端自己的询问工具调用：`AskUserQuestion`（Claude Code）、`request_user_input`（Codex）、`ask`（OMP）、`ask_question`（Antigravity），参数按请求里带的 schema 生成。客户端没有这个工具，或者拒绝弹窗时（子代理、无界面运行、Codex 不允许的模式），选择题显示为编号列表 |
+| 询问弹窗 | 回答末尾以 `<decision>` 块写出的选择题，会改成客户端自己的询问工具调用：`AskUserQuestion`（Claude Code）、`request_user_input`（Codex）、`ask`（OMP）、`ask_question`（Antigravity），参数按请求里带的 schema 生成。客户端没有这个工具，或者拒绝弹窗时（子代理、无界面运行、Codex 桌面版的非计划模式），选择题显示为编号列表 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
 | 线程复用 | 以回答正常结束的线程保持打开，下一次请求只发新消息就接着聊。历史存在 Quick 服务端，模型读到的是自己这个会话的上下文，不是粘进来的一段记录。线程按内容链、客户端会话 id、或它刚给出的那条回复找回；宿主重启、设备消失（重绑到新设备）、客户端改写自己的历史之后都还能接上 |
 | 线程连续 | 线程存储是宿主和账号共用的一个文件：各实例读时合并、写时也合并，一个实例不会再擦掉另一个实例的条目、让会话中途丢线程。失败的回合会把线程放回去，供重试用 |
