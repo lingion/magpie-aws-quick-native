@@ -158,13 +158,13 @@ test('two hosts on one account key register different device ids', { timeout: 30
   }
 })
 
-test('a restarted host with the same device_id reuses its device ids', { timeout: 30_000 }, async () => {
+test('a restarted host with the same device_id reuses the device id of its session', { timeout: 30_000 }, async () => {
   const run = async () => {
     const mark = http.length
     FakeSocket.open = []
     const h = harness({ deviceId: 'stable-host-device-id', identity: 'aws-quick-native|restart-account' })
     try {
-      const pending = h.bridge.handle(request('read the file', [tool('Read')]))
+      const pending = h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
       await h.serve(0)
       await pending
       return { ids: putsSince(mark).map((o) => o.outpostId), restore: h.restore }
@@ -181,7 +181,7 @@ test('a restarted host with the same device_id reuses its device ids', { timeout
   }
 })
 
-test('a slot stays held until its unregister settles, so the next device takes a different id', { timeout: 30_000 }, async () => {
+test('a device id stays held until its unregister settles, so the session gets another id meanwhile', { timeout: 30_000 }, async () => {
   let release
   const gate = new Promise((r) => { release = r })
   let gated = false
@@ -198,20 +198,18 @@ test('a slot stays held until its unregister settles, so the next device takes a
     },
   })
   try {
-    // A first bridge registers on slot 0 and answers; its unregister is held
-    // by the gate, so slot 0 is still leased in the shared table when a second
-    // bridge on the same account and slot directory registers. The second
-    // registration must take a different slot: the id is host + slot, so
-    // taking slot 0 before the unregister settles would put a device over the
-    // one that unregister is still removing.
-    const first = h.bridge.handle(request('read the file', [tool('Read')]))
+    // The first bridge's unregister is held by the gate while a second bridge
+    // of the same installation serves the same session. Registering the
+    // session's own id now would put a device where that unregister is about
+    // to land, so the second bridge registers another id under the same name.
+    const first = h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     await h.serve(0)
     await first
     h.bridge.close().catch(() => {})
     await until(() => pendingUnregisters.length >= 1, 'the closing device\'s unregister to be issued')
     const h2 = harness({ deviceId: 'gate-host-device-id', bridgeOpts: { slotDir } })
     try {
-      const second = h2.bridge.handle(request('read the file', [tool('Read')]))
+      const second = h2.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
       await h2.serve(0)
       await second
       await h2.bridge.close().catch(() => {})
@@ -224,8 +222,8 @@ test('a slot stays held until its unregister settles, so the next device takes a
 
     const puts = putsSince(mark)
     assert.equal(puts.length, 2)
-    // The second device took a different slot while the first unregister was
-    // still held. Replay the vendor-side registry in capture order: a put must never
+    assert.equal(puts[1].name, puts[0].name, 'the name the model calls stays the same')
+    // Replay the vendor-side registry in capture order: a put must never
     // overwrite a live device, and an unregister must never remove an id
     // that is not live (that is the review's failure: B's put replaced A's
     // tools, then an unregister removed a device another thread still used).
@@ -249,7 +247,7 @@ test('a slot stays held until its unregister settles, so the next device takes a
   }
 })
 
-test('a device registration that throws returns its slot to the lease table', { timeout: 30_000 }, async () => {
+test('a device registration that throws leaves its id free for the retry', { timeout: 30_000 }, async () => {
   const slotDir = mkdtempSync(path.join(tmpdir(), 'awsq-slot-release-'))
   let failNext = true
   const puts = []
@@ -270,13 +268,13 @@ test('a device registration that throws returns its slot to the lease table', { 
     bridgeOpts: { slotDir, fetchImpl },
   })
   try {
-    const failed = await h.bridge.handle(request('read the file', [tool('Read')]))
+    const failed = await h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     assert.equal(failed, null, 'a failed setup falls back instead of opening a device')
-    const pending = h.bridge.handle(request('read the file', [tool('Read')]))
+    const pending = h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     await h.serve(0)
     await pending
     assert.equal(puts.length, 2)
-    assert.equal(puts[1].name, 'QuickWay Client 1', 'the failed registration did not leak slot 0')
+    assert.equal(puts[1].outpostId, puts[0].outpostId, 'the failed registration did not leak the lease of the session\'s id')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()

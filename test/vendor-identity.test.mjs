@@ -207,7 +207,7 @@ test('a restarted bridge reuses the same account device ids instead of leaving n
   const mark1 = http.length
   let first
   try {
-    const pending = h1.bridge.handle(request('read the file', [tool('Read')]))
+    const pending = h1.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     await h1.serve(0)
     await pending
     first = http.slice(mark1).filter((c) => c.body.includes('"putOutpost"')).map((c) => JSON.parse(c.body).eventBody.putOutpost.outpostId)
@@ -218,7 +218,7 @@ test('a restarted bridge reuses the same account device ids instead of leaving n
   FakeSocket.open = []
   const h2 = harness({ identity: 'same-account' })
   try {
-    const pending = h2.bridge.handle(request('read the file', [tool('Read')]))
+    const pending = h2.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     await h2.serve(0)
     await pending
     const second = http.slice(mark).filter((c) => c.body.includes('"putOutpost"')).map((c) => JSON.parse(c.body).eventBody.putOutpost.outpostId)
