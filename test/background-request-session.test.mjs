@@ -17,7 +17,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
-import { createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
+import { createSessionStore, replyContent, sessionKeyScope } from '../lib/sessions.mjs'
 import { isEmptyShell } from '../lib/empty-shell.mjs'
 
 const tick = () => new Promise((r) => setTimeout(r, 1))
@@ -204,3 +204,24 @@ for (const stream of [false, true]) {
     } finally { await bridge.close().catch(() => {}) }
   }))
 }
+
+test('native: scraps of a call around the real one reach neither the client nor the record', { timeout: 30_000 }, withHarness(async (h) => {
+  const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+  try {
+    const pending = bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, { sessionKey: SID })
+    const ws = await until(() => FakeSocket.open[0], 'the socket')
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await until(() => ws.userMessages().length >= 2, 'the request turn')
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: '```json\n' } })
+    const sent = JSON.stringify(ws.userMessages()[1])
+    const name = /[\w-]*quickway[\w-]*shell/i.exec(sent)?.[0] ?? 'shell'
+    ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'call-1', tool_name: name, arguments: {} } })
+    const res = await pending
+    const { choices: [{ message }] } = await res.json()
+    assert.equal(message.tool_calls?.length, 1)
+    assert.ok(!message.content, JSON.stringify(message.content))
+    assert.equal(h.record().replyText, replyContent({ role: 'assistant', content: '', tool_calls: message.tool_calls }), 'the record matches what the client holds')
+  } finally { await bridge.close().catch(() => {}) }
+}))
