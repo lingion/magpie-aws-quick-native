@@ -12,6 +12,7 @@
 //    the other way round;
 //  - a background request leaves the chat's own record alone;
 //  - two requests without tools share a record only under the same system text;
+//  - turns answered on another thread are sent along when the chat comes back;
 //  - an answer that is only an empty code block is an empty turn (502).
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -97,7 +98,7 @@ function harness() {
     const { ws, tid } = await until(() => all()[n], `user message #${n + 1}`)
     for (const delta of [].concat(answer)) ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    return { res: await res, tid }
+    return { res: await res, tid, sent: JSON.stringify(ws.userMessages().at(-1)) }
   }
   return {
     ask, logs, sessions, identity, session, log,
@@ -223,5 +224,65 @@ test('native: scraps of a call around the real one reach neither the client nor 
     assert.equal(message.tool_calls?.length, 1)
     assert.ok(!message.content, JSON.stringify(message.content))
     assert.equal(h.record().replyText, replyContent({ role: 'assistant', content: '', tool_calls: message.tool_calls }), 'the record matches what the client holds')
+  } finally { await bridge.close().catch(() => {}) }
+}))
+
+// One turn on the native path: every message it sends, priming included, gets
+// the same answer.
+async function nativeAsk(bridge, body, answer) {
+  const count = () => FakeSocket.open.map((ws) => ws.userMessages().length)
+  const seen = new Map(FakeSocket.open.map((ws, i) => [ws, count()[i]]))
+  const sent = []
+  let res
+  const pending = bridge.handle({ model: 'smart', stream: false, tools: TOOLS, ...body }, { sessionKey: SID }).then((r) => { res = r }, (e) => { res = e })
+  await until(() => {
+    for (const ws of FakeSocket.open) {
+      const all = ws.userMessages()
+      for (const m of all.slice(seen.get(ws) ?? 0)) {
+        sent.push(m)
+        ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: answer } })
+        ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+      }
+      seen.set(ws, all.length)
+    }
+    return res
+  }, 'the native answer')
+  await pending
+  return { res, tid: sent.at(-1)?.thread_id, sent: JSON.stringify(sent) }
+}
+const elsewhere = (first, last = '继续') => [CHAT, { role: 'user', content: 'rewritten' }, { role: 'assistant', content: first },
+  { role: 'user', content: 'question elsewhere' }, { role: 'assistant', content: 'answer elsewhere' }, { role: 'user', content: last }]
+
+test('text path: turns answered elsewhere go along when the session comes back', { timeout: 30_000 }, withHarness(async (h) => {
+  const chat = await h.ask({ tools: TOOLS, messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+  const next = await h.ask({ tools: TOOLS, messages: elsewhere('started') }, 'going on')
+  assert.equal(next.tid, chat.tid)
+  for (const t of ['question elsewhere', 'answer elsewhere', '继续']) assert.ok(next.sent.includes(t), `${t} in ${next.sent.slice(0, 400)}`)
+  assert.ok(!next.sent.includes('rewritten'), 'what the thread already holds is not sent again')
+}))
+
+test('native: turns answered elsewhere go along when the session comes back', { timeout: 30_000 }, withHarness(async (h) => {
+  const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+  try {
+    const chat = await nativeAsk(bridge, { messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+    const next = await nativeAsk(bridge, { messages: elsewhere('started') }, 'going on')
+    assert.equal(next.tid, chat.tid, h.logs.join('\n'))
+    for (const t of ['question elsewhere', 'answer elsewhere', '继续']) assert.ok(next.sent.includes(t), `${t}: ${h.logs.join('\n')}`)
+  } finally { await bridge.close().catch(() => {}) }
+}))
+
+test('native: the results of a call made elsewhere are written out, not sent as this thread\'s own', { timeout: 30_000 }, withHarness(async (h) => {
+  const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+  try {
+    const chat = await nativeAsk(bridge, { messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+    const messages = elsewhere('started')
+    messages.splice(4, 0,
+      { role: 'assistant', content: '', tool_calls: [{ id: 'other-1', type: 'function', function: { name: 'shell', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'other-1', content: 'output elsewhere' })
+    const next = await nativeAsk(bridge, { messages }, 'going on')
+    assert.equal(next.tid, chat.tid, h.logs.join('\n'))
+    assert.ok(next.sent.includes('output elsewhere'))
+    const results = FakeSocket.open.flatMap((ws) => ws.frames).filter((f) => f.type !== 'user_message' && JSON.stringify(f).includes('other-1'))
+    assert.deepEqual(results, [])
   } finally { await bridge.close().catch(() => {}) }
 }))
