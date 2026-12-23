@@ -83,3 +83,13 @@ test('a first message that is all client context stays the same on every request
   assert.deepEqual(prepare([skill, assistant('on it'), user('and the tests')]).convo, [skill, assistant('on it'), user('and the tests')])
   assert.deepEqual(prepare([user('<project_context>\nrules\n</project_context>'), skill, assistant('on it'), user('go')]).convo.slice(0, 1), first)
 })
+
+test('a context block on a later turn is out of it on every request', () => {
+  const X = '<project_context>\nrules\n</project_context>'
+  for (const start of [[user('q')], [user(SUMMARY)]]) {
+    const turns = [...start, assistant('x'), user(`${X}\nq2`)]
+    const first = prepare(turns).convo
+    const next = prepare([...turns, assistant('ans'), user('next')]).convo
+    assert.deepEqual(next.slice(0, first.length), first)
+  }
+})
