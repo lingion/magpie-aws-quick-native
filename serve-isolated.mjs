@@ -14,6 +14,7 @@ import nodePath from 'node:path'
 import { handleChatCompletions, handleModels } from './lib/handler.mjs'
 import { createSessionStore as createThreadStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody, agentKeyOf, scopedSessionKey } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
+import { prepareAsk } from './lib/ask.mjs'
 import { handleMessages } from './lib/anthropic.mjs'
 import { handleResponses } from './lib/responses.mjs'
 import {
@@ -149,6 +150,8 @@ createServer(async (req, res) => {
         if (sk) b = { ...b, sessionKey: String(sk) }
         const key = accountFor(req)
         const { backend, native } = accountState(key)
+        const asked = prepareAsk(b, { log: (l) => console.error(l) })
+        b = asked.body
         const args = {
           body: b,
           outpostMgr: { ensure: () => backend.ensure() },
@@ -170,7 +173,7 @@ createServer(async (req, res) => {
           console.error('[native] handle failed:', String(e?.message ?? e).slice(0, 200))
           res = null
         }
-        return res ?? handleChatCompletions(args)
+        return asked.convert(res ?? await handleChatCompletions(args))
       }
       // Anthropic Messages endpoint (Claude Code) and Responses endpoint (Codex),
       // translated to Chat Completions the way the Magpie gateway does.

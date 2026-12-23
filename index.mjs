@@ -26,6 +26,7 @@ import { createSessionStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBo
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
+import { withAsk } from './lib/ask.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
 // One bridge per account, kept at module level so its devices live across
@@ -246,8 +247,12 @@ export const AwsQuickNativePlugin = async (input, options) => {
   if (!auth?.loader) return hooks
   const upstreamLoader = auth.loader
   auth.loader = async (getAuth, ...rest) => {
-    const made = await upstreamLoader(getAuth, ...rest)
-    if (typeof made?.fetch !== 'function') return made
+    const upstream = await upstreamLoader(getAuth, ...rest)
+    if (typeof upstream?.fetch !== 'function') return upstream
+    // A choice the model writes as Quick's own card becomes the client's
+    // question dialog on every path (see lib/ask.mjs).
+    const asking = (f) => withAsk(f, { log: typeof opts.log === 'function' ? opts.log : (l) => console.error(l) })
+    const made = { ...upstream, fetch: asking(upstream.fetch) }
     const key = String(opts.identityKey || (await getAuth().catch(() => null))?.key || 'aws-quick')
     // The bridge needs the direct (browser-login) backend. Upstream's loader
     // closes over it; recreate the same one from the stored session, keyed
@@ -265,7 +270,7 @@ export const AwsQuickNativePlugin = async (input, options) => {
     })
     const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
     if (!bridge) return made
-    return { ...made, fetch: wrapFetch(made.fetch, bridge, { ...opts, identityKey: key }) }
+    return { ...made, fetch: asking(wrapFetch(upstream.fetch, bridge, { ...opts, identityKey: key })) }
   }
   // Bulk sign-in from credential JSON files (magpie's "Import accounts from
   // a file…"): each file is checked with a real OIDC refresh and saved under
