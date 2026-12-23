@@ -118,8 +118,10 @@ test('a thread whose tool set changed while it waits for a result keeps its devi
 
     // Second request: the same conversation with the tool result, plus one tool
     // the thread never had. The thread keeps its device: the device is
-    // re-registered with the new list, the result is delivered on the same
-    // thread, and the skill is primed again before the answer.
+    // re-registered with the new list and the result is delivered on the same
+    // thread, with a note that the tool list changed. The answer to the result
+    // is the answer to this request: it used to be read and thrown away, and
+    // the request then waited five minutes on a turn nobody had started.
     const second = h.bridge.handle({
       model: 'smart',
       stream: false,
@@ -137,20 +139,16 @@ test('a thread whose tool set changed while it waits for a result keeps its devi
     await until(() => ws.frames.some((f) => f.type === 'tool_result'), 'the tool result on the same thread')
     const result = ws.frames.find((f) => f.type === 'tool_result')
     assert.equal(result.payload.tool_call_id, 'call-1')
-    // The old turn settles, then the skill is primed again, then the model
-    // answers on that same turn (the request carried only the result).
-    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    await until(() => ws.userMessages().length >= 3, 'the re-priming turn')
-    ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
-    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    await new Promise((r) => setTimeout(r, 50))
-    ws.emit({ type: 'message_start', thread_id: tid, payload: {} })
+    const told = JSON.stringify(result.payload)
+    assert.match(told, /file content/)
+    assert.match(told, /tool list of this session's device .*was updated.*load_skill/)
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'the file says hi' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const res = await second
 
     assert.ok(res, 'the second request was served by the bridge')
     assert.equal((await res.json()).choices[0].message.content, 'the file says hi')
+    assert.equal(ws.userMessages().length, 2, 'no turn was started behind the result')
     assert.ok(h.logs.some((l) => l.includes('while waiting for a tool result; re-registering')), 'the thread was kept and re-registered')
     assert.ok(!h.logs.some((l) => l.includes('replaying into a new thread')), 'the history was not replayed')
     assert.equal(FakeSocket.open.length, 1, 'no second socket: the thread kept its device')

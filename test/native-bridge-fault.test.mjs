@@ -63,7 +63,7 @@ class FakeSocket {
   userMessages() { return this.frames.filter((f) => f.type === 'user_message').map((f) => f.payload) }
 }
 
-function harness() {
+function harness(opts = {}) {
   FakeSocket.open = []
   FakeSocket.failNext = 0
   const realFetch = globalThis.fetch
@@ -81,14 +81,23 @@ function harness() {
     identity: 'test',
     log: (l) => logs.push(l),
     quotaProbe: async () => ({ error: 'probe unavailable' }),
+    ...opts,
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
   const outpostIds = () => events.filter((e) => e.eventType === 'putOutpost').map((e) => e.eventBody.putOutpost.outpostId)
+  const names = () => events.filter((e) => e.eventType === 'putOutpost').map((e) => e.eventBody.putOutpost.name)
   const wireName = () => events.filter((e) => e.eventType === 'putOutpost').at(-1).eventBody.putOutpost.capabilities[0].tools[0].name
   const priming = async (i) => {
     const ws = await until(() => FakeSocket.open[i], `socket ${i}`)
     await until(() => ws.userMessages().length >= 1, `the priming turn on socket ${i}`)
     return { ws, tid: ws.userMessages()[0].thread_id, payload: ws.userMessages()[0] }
+  }
+  // A fault is first repaired on the same thread: a third user message there.
+  const repair = async (ws, tid, n = 3) => {
+    await until(() => ws.userMessages().length >= n, 'the repair turn')
+    const m = ws.userMessages()[n - 1]
+    assert.equal(m.thread_id, tid, 'the repair stays on the thread')
+    return m
   }
   const loadSkill = async (ws, tid) => {
     ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
@@ -99,18 +108,20 @@ function harness() {
     ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: text } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
   }
-  return { bridge, logs, restore, priming, loadSkill, say, outpostIds, wireName }
+  return { bridge, logs, restore, priming, repair, loadSkill, say, outpostIds, names, wireName }
 }
 
 const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 const request = (text) => ({ model: 'smart', stream: false, tools: [tool('Read')], messages: [{ role: 'user', content: text }] })
 
-test('an offline claim at the head of a turn restarts the request on a fresh device and never reaches the client', { timeout: 30_000 }, async () => {
+test('an offline claim at the head of a turn that survives the repair restarts the request on a fresh device and never reaches the client', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const pending = h.bridge.handle(request('read the file'))
     const p0 = await h.priming(0)
     await h.loadSkill(p0.ws, p0.tid)
+    h.say(p0.ws, p0.tid, CLAIM)
+    await h.repair(p0.ws, p0.tid)
     h.say(p0.ws, p0.tid, CLAIM)
 
     const p1 = await h.priming(1)
@@ -127,20 +138,20 @@ test('an offline claim at the head of a turn restarts the request on a fresh dev
     assert.equal(out.choices[0].message.content, '已完成。', 'only the restarted attempt is delivered')
     assert.ok(!JSON.stringify(out).includes('断开'), 'the claim never reached the client')
     const ids = h.outpostIds()
-    assert.equal(ids.length, 2)
-    assert.notEqual(ids[0], ids[1], 'the restart registers a new outpost id')
-    assert.ok(h.logs.some((l) => /bridge fault .*starting the request over on a fresh device \(1\/2\)/.test(l)))
+    assert.equal(ids.length, 3)
+    assert.equal(ids[1], ids[0], 'the repair registers the same device again')
+    assert.notEqual(ids[2], ids[0], 'the restart registers a new outpost id')
+    assert.ok(h.logs.some((l) => /bridge fault .*starting the request over on a fresh device \(1\/1\)/.test(l)))
     // The first attempt's device is released when the request restarts; the
     // restarted thread ended with its answer and stays resumable.
     assert.equal(h.bridge.deviceCount, 1, 'only the abandoned attempt was released')
-    assert.ok(h.outpostIds().length === 2)
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
   }
 })
 
-test('Quick\'s connector error in the reasoning restarts the request before the model writes anything', { timeout: 30_000 }, async () => {
+test('Quick\'s connector error in the reasoning is repaired on the same thread and device, without a replay', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const pending = h.bridge.handle(request('read the file'))
@@ -150,11 +161,17 @@ test('Quick\'s connector error in the reasoning restarts the request before the 
     // The model gave up after the error: the turn ends with no tool call.
     p0.ws.emit({ type: 'message_complete', thread_id: p0.tid, payload: {} })
 
-    const p1 = await h.priming(1)
-    await h.loadSkill(p1.ws, p1.tid)
-    h.say(p1.ws, p1.tid, '好了。')
+    const m = await h.repair(p0.ws, p0.tid)
+    const name = h.names()[0]
+    assert.ok(m.text.includes(`${name.replace(' ', '_')}_${h.wireName()}`), 'the repair names the exact callable name')
+    h.say(p0.ws, p0.tid, '好了。')
     const res = await pending
     assert.equal((await res.json()).choices[0].message.content, '好了。')
+    assert.equal(FakeSocket.open.length, 1, 'no new thread')
+    const ids = h.outpostIds()
+    assert.equal(ids.length, 2)
+    assert.equal(ids[1], ids[0])
+    assert.equal(h.names()[1], name)
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
@@ -183,19 +200,22 @@ test('reasoning that quotes the connector error and then calls the right tool do
   }
 })
 
-test('after two restarts the next answer is delivered as it comes, so a stubborn model cannot loop the request', { timeout: 40_000 }, async () => {
+test('after a repair and a restart the next answer is delivered as it comes, so a stubborn model cannot loop the request', { timeout: 40_000 }, async () => {
   const h = harness()
   try {
     const pending = h.bridge.handle(request('read the file'))
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       const p = await h.priming(i)
       await h.loadSkill(p.ws, p.tid)
+      h.say(p.ws, p.tid, CLAIM)
+      if (i > 0) continue
+      await h.repair(p.ws, p.tid)
       h.say(p.ws, p.tid, CLAIM)
     }
     const res = await pending
     assert.equal(res.status, 200)
     assert.equal((await res.json()).choices[0].message.content, CLAIM)
-    assert.equal(FakeSocket.open.length, 3, 'three attempts in all')
+    assert.equal(FakeSocket.open.length, 2, 'one new thread at most')
     assert.equal(h.bridge.deviceCount, 1, 'the delivered thread keeps its device for its next request')
   } finally {
     await h.bridge.close().catch(() => {})
@@ -264,4 +284,25 @@ test('a request that is started over after a bridge fault carries the connection
   assert.ok(!routingText(DEVICE, READ).includes(RECOVERY_NOTE))
   assert.ok(routingText(DEVICE, READ, { recovery: 1 }).includes(RECOVERY_NOTE))
   assert.match(RECOVERY_NOTE, /restarted on a fresh connection/)
+})
+
+test('the tool error split over two reasoning deltas bounds how long the model may go on thinking', { timeout: 30_000 }, async () => {
+  const h = harness({ faultWindowMs: 200 })
+  try {
+    const pending = h.bridge.handle(request('read the file'))
+    const p0 = await h.priming(0)
+    await h.loadSkill(p0.ws, p0.tid)
+    p0.ws.emit({ type: 'thinking_delta', thread_id: p0.tid, payload: { delta: 'The call failed: "has no conn' } })
+    p0.ws.emit({ type: 'thinking_delta', thread_id: p0.tid, payload: { delta: 'ector id". Maybe the machine' } })
+    // The model keeps reasoning and never ends its turn.
+    const noise = setInterval(() => p0.ws.emit({ type: 'thinking_delta', thread_id: p0.tid, payload: { delta: ' is asleep, let me think' } }), 20)
+    try { await h.repair(p0.ws, p0.tid) } finally { clearInterval(noise) }
+    h.say(p0.ws, p0.tid, '好了。')
+    const msg = (await (await pending).json()).choices[0].message
+    assert.equal(msg.content, '好了。')
+    assert.equal(FakeSocket.open.length, 1)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
 })

@@ -1,13 +1,12 @@
-// A permission ask is answered only for this device's own tools.
+// A permission ask is answered for the tools of the session it arrives in.
 //
-// Quick asks with the callable name the model used, which carries the device
-// number it resolved the call on (`QuickWay_Client_3_quickway__<hash>_Bash`).
-// The check used to accept any name that merely contained this device's wire
-// name, so a call made on another device was approved here (reproduced
-// 2026-12-22). It now has to name exactly a wire name this device registered.
-//
-// Quick's own prefix is not part of that name, so a name it prefixed must
-// still be recognised: the tests below pin both directions.
+// Quick asks with the callable name the model used, which carries the device it
+// named (`QuickWay_Client_3_quickway__<hash>_Bash`). A session has one device,
+// and a call on its thread runs there whatever device the model named, so the
+// ask for that call is approved too: denying it would refuse the user's own
+// tool because of a wrong label. What must never be approved is a call of
+// another conversation, and that is decided by the thread the ask belongs to,
+// not by the number in the name. The tests below pin both.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
@@ -102,13 +101,39 @@ const ask = (action, outpost) => ({
   },
 })
 
-test('a call made on another device is denied, not approved here', { timeout: 30_000 }, async () => {
+test('a call of this session that names another device is approved', { timeout: 30_000 }, async () => {
   const h = await opened()
   try {
-    h.ws.emit(ask(`QuickWay_Client_3_${h.wire}`, 'other-device'))
-    const reply = await until(() => h.ws.field('permission_denied', 'actionId')[0], 'a denial')
-    assert.equal(reply, `QuickWay_Client_3_${h.wire}`)
-    assert.equal(h.ws.of('tool_approval').length, 0, 'another device\'s call must not be approved by this one')
+    h.ws.emit(ask(`QuickWay_Client_3_${h.wire}`, 'this-device'))
+    const reply = await until(() => h.ws.field('tool_approval', 'actionId')[0], 'an approval')
+    assert.equal(reply, `QuickWay_Client_3_${h.wire}`, 'the answer names the call as Quick asked it')
+    assert.equal(h.ws.of('permission_denied').length, 0)
+  } finally {
+    await h.close()
+    h.restore()
+  }
+})
+
+test('an ask of another conversation\'s thread is not answered here', { timeout: 30_000 }, async () => {
+  const h = await opened()
+  try {
+    h.ws.emit({ ...ask(`QuickWay_Client_3_${h.wire}`, 'other-device'), thread_id: 'another-thread' })
+    // A later ask of the own thread is answered; by then the first was read.
+    h.ws.emit(ask(h.wire, 'this-device'))
+    await until(() => h.ws.of('tool_approval').length, 'the own approval')
+    assert.deepEqual(h.ws.field('tool_approval', 'actionId'), [h.wire])
+  } finally {
+    await h.close()
+    h.restore()
+  }
+})
+
+test('a name no tool of this session answers to is denied', { timeout: 30_000 }, async () => {
+  const h = await opened()
+  try {
+    h.ws.emit(ask('QuickWay_Client_3_quickway__0000000000000000_Launch', 'this-device'))
+    await until(() => h.ws.of('permission_denied').length, 'a denial')
+    assert.equal(h.ws.of('tool_approval').length, 0)
   } finally {
     await h.close()
     h.restore()

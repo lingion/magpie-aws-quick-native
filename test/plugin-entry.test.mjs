@@ -123,7 +123,7 @@ test('loaded through index.mjs and auth.loader, a tool request registers a devic
     assert.equal(data.choices[0].message.content, 'done')
     assert.ok(String(data.id).startsWith('chatcmpl-native'), 'the answer came from the native bridge, not the text-convention fallback')
     assert.ok(!logs.some((l) => l.includes('setup failed')), 'no setup failure was logged')
-    assert.equal(puts[0].name, 'QuickWay Client 1', 'the registered device keeps the neutral name')
+    assert.match(puts[0].name, /^QuickWay [A-Z0-9]{6}$/, 'the registered device keeps the neutral name')
   } finally {
     globalThis.fetch = realFetch
     globalThis.WebSocket = realSocket
