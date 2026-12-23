@@ -166,3 +166,49 @@ test('another account does not continue the thread', { timeout: 30_000 }, withFi
   const next = await host(`${id}-other`).ask([sys(), ...chat, said('four'), user('five')], 'six')
   assert.notEqual(next.tid, first.tid)
 }))
+
+// Two chats of short messages end alike. The opening tells them apart, and
+// where even that is the same, neither thread is continued.
+for (const [what, openings] of [['another opening', ['PROJECT ALPHA', 'PROJECT BETA']], ['the same opening', ['look at the project', 'look at the project']]]) {
+  test(`a chat that ends like another one, with ${what}, never continues the other's thread`, { timeout: 30_000 }, withFile(async ({ host, id }) => {
+    const h = host(id)
+    const tail = [user('continue'), said('Done.'), user('continue')]
+    const [alpha, beta] = openings.map((o, i) => [user(o), said(`Plan ${i} is ready.`), ...tail])
+    const a = await h.ask([sys(), ...alpha], 'Done.')
+    const b = await h.ask([sys(), ...beta], 'Done.')
+    assert.notEqual(a.tid, b.tid)
+    const next = await h.ask([sys(2), ...beta, said('Done.'), user('and now this')], 'fine')
+    assert.notEqual(next.tid, a.tid)
+    if (openings[0] !== openings[1]) assert.equal(next.tid, b.tid)
+    else assert.match(next.sent, /Plan 1 is ready/)
+  }))
+}
+
+// The text path, which serves chats without tools; `tools` hands one to it too.
+const textAsk = (id) => {
+  return async (sessions, messages, answer, { tools, sessionKey } = {}) => {
+    const n = open.length
+    const pending = handleChatCompletions({
+      body: { model: 'smart', stream: false, messages, ...(tools ? { tools } : {}) },
+      outpostMgr: { ensure: async () => ({ direct: true, outpostId: async () => '', session }) },
+      sessions,
+      options: { identity: id, sessionKey, log() {} },
+    })
+    const f = await until(() => open.slice(n).flatMap((w) => w.frames).find((x) => x.type === 'user_message'), 'the message')
+    const ws = open.slice(n).find((w) => w.frames.includes(f))
+    const thread_id = f.payload.thread_id
+    ws.emit({ type: 'text_delta', thread_id, payload: { delta: answer } })
+    ws.emit({ type: 'message_complete', thread_id, payload: {} })
+    await pending
+    return thread_id
+  }
+}
+
+test('text path: a chat that ends like another one never continues its thread', { timeout: 30_000 }, withFile(async ({ file, id }) => {
+  const sessions = createSessionStore({ file })
+  const ask = textAsk(id)
+  const tail = [user('continue'), said('Done.'), user('continue')]
+  const alpha = await ask(sessions, [sys(), user('PROJECT ALPHA'), said('Alpha plan.'), ...tail], 'Done.')
+  const next = await ask(sessions, [sys(), user('PROJECT BETA'), said('Beta plan.'), ...tail, said('Done.'), user('and now this')], 'fine')
+  assert.notEqual(next, alpha)
+}))
