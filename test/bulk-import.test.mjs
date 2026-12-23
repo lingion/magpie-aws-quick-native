@@ -9,7 +9,7 @@
 // own oauth-sessions.json records (single record or {accounts:{…}} dump).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AwsQuickNativePlugin } from '../index.mjs'
@@ -271,6 +271,42 @@ test('a vendor user-info email that contradicts the file fails that account inst
     assert.equal(results[0].type, 'failed')
     assert.match(results[0].error, /someone-else@example\.com/)
     assert.deepEqual(createOAuthStore({ dir }).list(), [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test('importing a fresh credential repairs an account whose stored token is refused', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const refused = new Set()
+  const vendor = fakeVendorFetch({ failRefreshFor: refused })
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const first = await hooks.auth.import([JSON.stringify(camelRecord('dead@example.com'))], {})
+    const store = createOAuthStore({ dir })
+    const before = store.get(first[0].key)
+    refused.add(before.tokens.refresh_token)
+    const rt = 'new-rt-test-dead@example.com'
+    const second = await hooks.auth.import([JSON.stringify(camelRecord('dead@example.com', { refreshToken: rt }))], {})
+    assert.equal(second[0].type, 'success', second[0].error)
+    assert.equal(store.get(first[0].key).tokens.refresh_token, `rotated-${rt}`)
+    assert.equal(store.get(first[0].key).device_id, before.device_id)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test('an import spends no token when the account store cannot be read', { timeout: 30_000, skip: process.getuid?.() === 0 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  const store = createOAuthStore({ dir })
+  store.set('kept', { jwt: 'j', tokens: { refresh_token: 'r' } })
+  chmodSync(store.file, 0)
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const res = await hooks.auth.import([JSON.stringify(camelRecord('new@example.com'))], {})
+    assert.equal(res[0].type, 'failed')
+    assert.deepEqual(vendor.calls.refresh, [])
+    chmodSync(store.file, 0o600)
+    assert.deepEqual(store.list(), ['kept'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

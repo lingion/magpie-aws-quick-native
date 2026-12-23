@@ -242,16 +242,16 @@ export const AwsQuickNativePlugin = async (input, options) => {
     // The bridge needs the direct (browser-login) backend. Upstream's loader
     // closes over it; recreate the same one from the stored session, keyed
     // the same way, so no upstream internals are touched.
-    const { createDirectBackend, oauthDeviceId } = await import('./lib/oauth.mjs')
+    const { createDirectBackend, oauthDeviceId, storedSession } = await import('./lib/oauth.mjs')
     const store = createOAuthStore({ dir: opts.sessionDir })
     const sess = store.get(key)
     if (!sess) return made
+    const oauthLog = typeof opts.log === 'function' ? opts.log : (l) => console.error(l)
     const backend = createDirectBackend({
-      load: () => store.get(key),
-      persist: (s) => store.set(key, s),
+      ...storedSession(store, key, oauthLog),
       deviceId: opts.stableDeviceId !== false ? oauthDeviceId(store, key) : undefined,
       fetchImpl: opts.fetchImpl,
-      log: opts.log,
+      log: oauthLog,
     })
     const bridge = nativeBridgeFor(backend, { ...opts, identityKey: key }, `aws-quick-native|${key}`)
     if (!bridge) return made
