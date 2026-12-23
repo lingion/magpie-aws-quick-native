@@ -795,3 +795,19 @@ test('an answer cut right after a "<" shows no stray "<"', async () => {
   }
   for (const r of await everyWay(CLIENTS.codex, 'if a <')) assert.equal(r.text, 'if a <')
 })
+
+test('an option of several paragraphs keeps the options behind it', async () => {
+  const text = 'Pick one:\n\n<decision question="Which?">\n<option>A</option>\n<option>B\n\nMore on B.</option>\n<option>C\n\nMore on C.</option>\n</decision>'
+  for (const r of await everyWay(CLIENTS.codex, text)) {
+    assert.deepEqual(argsOf(r.calls[0]).questions.map((q) => q.options.length), [3])
+    assert.doesNotMatch(r.text, TAGS)
+  }
+})
+
+test('blank lines in a code sample stay when a block becomes a dialog', async () => {
+  const code = '```\none\n\n\n\ntwo\n```'
+  for (const r of await everyWay(CLIENTS.codex, `${code}\n\n${card}\n\nThat is all.`)) {
+    assert.equal(r.calls.length, 1)
+    assert.equal(r.text, `${code}\n\nThat is all.`)
+  }
+})
