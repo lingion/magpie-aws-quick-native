@@ -84,6 +84,18 @@ test('a first message that is all client context stays the same on every request
   assert.deepEqual(prepare([user('<project_context>\nrules\n</project_context>'), skill, assistant('on it'), user('go')]).convo.slice(0, 1), first)
 })
 
+test('a client notice in front of the summary does not hide it', () => {
+  const { handoff, convo } = prepare([user(`<system-reminder>\nr\n</system-reminder>\n${SUMMARY}`)])
+  assert.match(handoff.context, /Parser half done/)
+  assert.deepEqual(convo.map((m) => m.content.slice(0, 17)), ['Continue the work'])
+})
+
+test('an unclosed summary block is read quickly', () => {
+  const t = Date.now()
+  splitCompactionHandoff([user(`<CONTEXT_SUMMARY>\n${'\n'.repeat(50_000)}x`)])
+  assert.ok(Date.now() - t < 200, `${Date.now() - t} ms`)
+})
+
 test('a context block on a later turn is out of it on every request', () => {
   const X = '<project_context>\nrules\n</project_context>'
   for (const start of [[user('q')], [user(SUMMARY)]]) {
