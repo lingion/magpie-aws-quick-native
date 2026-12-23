@@ -148,7 +148,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 客户端标识 | appVersion 加载时读本仓库的 `lib/handler.mjs`；surfaceType 跟随工具真正所在的机器（macOS 报 `QUICK_WORK_DESKTOP_MAC`，Windows 报 `_WINDOWS`），客户端环境块写了平台时以它为准。Quick 没有 Linux 客户端，`_LINUX` 在握手就被拒（HTTP 401 Unsupported surface type，插件侧表现为 502），所以 Linux 报 `_WINDOWS`。固定报 Windows 会让 Mac 上的历史被模型判成环境不匹配 |
 | 会话设备 | 一个窗口一台设备：主对话和每个子代理各有自己的设备（同时最多 5 台），以会话 id 命名（`...abcdef` 对应 `QuickWay ABCDEF`）。重新绑定、腾位和重启都不改变名称和 id。到达本会话连接的设备调用，不管写的是哪台设备，都在本会话自己的设备上执行；对不上任何工具的名字会立刻收到正确名称。同一安装的所有宿主共用一张租约表，两个宿主不会同时占一台设备；已退出宿主留下的设备会被清掉 |
 | 子代理 | Codex 带着主对话历史派出的子代理，只收到设置信息和派给它的任务，不带那段历史。任务不足 200 个字符时，附上主对话的简短要点 |
-| 图片 | 你贴的图和工具返回的图都从原生通道交给模型，每轮最多四张。大图先上传，最多等 60 秒；没送到的会在消息里写明 |
+| 图片 | 你贴的图和工具返回的图都从原生通道交给模型。大图先上传，最多等 60 秒，一次最多四张，每张不超过 3 MB，合计不超过 5 MB；没送到几张会在消息里写明 |
 | 询问弹窗 | 回答末尾以 `<decision>` 块写出的选择题，会改成客户端自己的询问工具调用：`AskUserQuestion`（Claude Code）、`request_user_input`（Codex）、`ask`（OMP）、`ask_question`（Antigravity），参数按请求里带的 schema 生成。客户端没有这个工具，或者拒绝弹窗时（子代理、无界面运行、Codex 桌面版的非计划模式），选择题显示为编号列表 |
 | 并发 | 同桥建立串行；放弃的线程立刻释放设备 |
 | 线程复用 | 以回答正常结束的线程保持打开，下一次请求只发新消息就接着聊。历史存在 Quick 服务端，模型读到的是自己这个会话的上下文，不是粘进来的一段记录。线程按内容链、客户端会话 id、或它刚给出的那条回复找回；宿主重启、设备消失（重绑到新设备）、客户端改写自己的历史之后都还能接上 |
@@ -214,7 +214,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 77 个文件、582 项 node --test 回归用例
+├── test/               # 80 个文件、634 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -330,7 +330,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （582 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （634 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
