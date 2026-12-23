@@ -75,11 +75,11 @@ const withFile = (fn) => async () => {
     const bridge = createNativeBridge({ backend: { session }, sessions, identity, log: (l) => logs.push(l) })
     bridges.push(bridge)
     // `answer` is a text, or { call } to call the tool under that id.
-    const ask = async (messages, answer) => {
+    const ask = async (messages, answer, sessionKey) => {
       for (const ws of open) ws.seen = ws.frames.length
       const sent = []
       let res, tid
-      const pending = bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages }, {}).then((r) => { res = r }, (e) => { res = e })
+      const pending = bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages }, { sessionKey }).then((r) => { res = r }, (e) => { res = e })
       await until(() => {
         for (const ws of open) {
           for (; ws.seen < ws.frames.length; ws.seen++) {
@@ -211,4 +211,22 @@ test('text path: a chat that ends like another one never continues its thread', 
   const alpha = await ask(sessions, [sys(), user('PROJECT ALPHA'), said('Alpha plan.'), ...tail], 'Done.')
   const next = await ask(sessions, [sys(), user('PROJECT BETA'), said('Beta plan.'), ...tail, said('Done.'), user('and now this')], 'fine')
   assert.notEqual(next, alpha)
+}))
+test('a chat that started without tools keeps its thread when tools come with another system text', { timeout: 30_000 }, withFile(async ({ file, id }) => {
+  const sessions = createSessionStore({ file })
+  const ask = textAsk(id)
+  const first = await ask(sessions, [sys(), user('start')], 'Here is the plan', { sessionKey: 'S' })
+  const next = await ask(sessions, [sys(2), user('start'), said('Here is the plan'), user('do it')], 'ok', { sessionKey: 'S', tools: TOOLS })
+  assert.equal(next, first)
+}))
+
+// A client that writes the text and the call of one reply as two messages
+// leaves only the call to place the thread by.
+test('turns served elsewhere are sent when only the call places the thread', { timeout: 30_000 }, withFile(async ({ host, id }) => {
+  const h = host(id)
+  const first = await h.ask([sys(), user('start')], { call: 'call-aaaa' }, 'S')
+  const next = await h.ask([sys(), user('start'), { ...first.message, content: 'Let me look.' },
+    { role: 'tool', tool_call_id: first.message.tool_calls[0].id, content: 'out' }, said('served elsewhere'), user('newest')], 'x', 'S')
+  assert.equal(next.tid, first.tid)
+  assert.match(next.sent, /served elsewhere/)
 }))
