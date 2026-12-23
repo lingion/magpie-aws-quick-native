@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS, SESSION_HEADERS, sessionKeyFromBody, agentKeyOf, scopedSessionKey } from './lib/sessions.mjs'
+import { createSessionStore, SESSION_DEFAULTS, resolveSessionKey } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -140,19 +140,7 @@ function headerOf(input, init, name) {
 // sent the request: keyed on the session id alone, a subagent and its parent
 // read each other's thread and were answered with each other's tool output
 // (see agentKeyOf).
-function sessionKeyOf(input, init, body) {
-  let headers = null
-  try { headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)) } catch { /* no headers */ }
-  const agent = agentKeyOf(headers, body)
-  for (const name of SESSION_HEADERS) {
-    const v = headerOf(input, init, name)
-    if (typeof v === 'string' && v.trim()) return scopedSessionKey(v.trim(), agent)
-  }
-  return scopedSessionKey(sessionKeyFromBody(body), agent)
-}
-// Upstream's text path must key a conversation exactly as the bridge does
-// (see provider.mjs): it is handed the same resolver through options.
-export const sessionKeyResolver = sessionKeyOf
+const sessionKeyOf = (input, init, body) => resolveSessionKey((name) => headerOf(input, init, name), body)
 
 // Wrap upstream's fetch: clone the request so the body can be read here and
 // still be read by upstream when the bridge declines it.
@@ -187,7 +175,7 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
           log('[native] conversation already stopped by the content filter on another account; answering 400 content_filter without running the model')
           return answered(filterMemoResponse())
         }
-        const sessionKey = sessionKeyOf(input, init, body)
+        const { key: sessionKey, from: sidFrom } = sessionKeyOf(input, init, body)
         if (process.env.AWS_QUICK_NATIVE_DEBUG === '1') {
           log(`[native] request: messages=${body.messages.length} tools=${Array.isArray(body.tools) ? body.tools.length : 0} sessionKey=${sessionKey ? sessionKey.slice(0, 8) : '-'}`)
         }
@@ -197,9 +185,6 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
         // Only when asked for: the log's one-line-per-request contract is what
         // the tests and the operator read (AWS_QUICK_NATIVE_DEBUG=1).
         if (process.env.AWS_QUICK_NATIVE_DEBUG === '1') {
-          const sidFrom = sessionKey
-            ? (SESSION_HEADERS.find((n) => { const v = headerOf(input, init, n); return typeof v === 'string' && v.trim() }) ?? 'metadata.user_id')
-            : 'none'
           log(`[native] session key: ${sessionKey ? `${sidFrom}=${sessionKey.slice(0, 8)}` : 'none (no id header, no metadata.user_id)'}`)
           if (!sessionKey) {
             // Every header, once, so the id's absence can be traced to the
