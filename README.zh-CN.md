@@ -150,7 +150,7 @@ Amazon Quick 聊天服务（直连 OAuth 会话）
 | 内容审核 | 原生通道：Quick 回 "did not pass our automated check" 时返回 400 `content_filter`；不重发，也不换号。文字约定通道：回复只有这句审核提示时返回 400 `content_filter`（`invalid_request_error`），不再当 200 回复；流头已发出时，以 `content_filter` 错误事件结束流；被拦的回合不会在新线程上重发 |
 | 离线声明 | 路由说明写明本会话的设备名和工具的准确前缀，声明设备已连接并在工作，禁止说离线。回合开头把已连接的设备说成离线，或 Quick 报 `no connector id` 后没有调用任何工具就结束的回合，先在原线程上修复：用同一个 id 重新注册设备，并告诉模型准确的名称；仍然失败才换新线程重来（一次）。思考里出现这个报错后，45 秒内没有调用工具也会触发修复；思考里提到这个报错随后调用了工具，算作恢复，原样交付 |
 | 流截断 | 只有思考时被掐断的回合在同一线程续写一次；思考满 4 分钟仍被掐断则返回 422，客户端不会重试 |
-| 套餐不含 advanced | 原生通道：advanced 回合被回 "Something went wrong" 时，换新线程按 smart 重试一次；smart 能用，这个账号之后一律按 smart 发。smart 重试碰到用量上限照样返回 429。文字约定通道原本就这样处理 |
+| 套餐不含 advanced | 原生通道：advanced 回合被回 "Something went wrong" 时，换新线程按 smart 重试一次；smart 能用，这个账号之后一律按 smart 发，两条通道共用这个结论，重启后也有效（存在会话记录旁边的 `advanced-refused.json`）。满 6 小时后，由下一个新会话再试一次 advanced，进行中的会话继续用 smart。以前用 advanced 答过的账号，要隔至少 10 分钟再次被拒、中间没有成功过，才会改用 smart。smart 重试碰到用量上限照样返回 429 |
 | 关闭开关 | `nativeTools: false` 或 `AWS_QUICK_NATIVE=0`；不装本插件时，可改用上游 magpie-aws-quick |
 
 ## 接入方式
@@ -203,7 +203,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # 独立测试代理（三端点，私有会话副本）
 ├── probe-e2e.mjs       # 打隔离代理的脚本化代理循环探针
 ├── real-tools-core.mjs # 探针用的真实客户端工具目录
-├── test/               # 73 个文件、448 项 node --test 回归用例
+├── test/               # 74 个文件、458 项 node --test 回归用例
 └── docs/               # 项目标记
 ```
 
@@ -319,7 +319,7 @@ stderr 接进网关日志；显式传入的 `log` 选项仍然优先。
 ## 测试
 
 ```bash
-npm test    # node --test test/*.test.mjs （448 项，不需要真账号）
+npm test    # node --test test/*.test.mjs （458 项，不需要真账号）
 bun test    # 同一套用例在 bun 下跑
 ```
 
