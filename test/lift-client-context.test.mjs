@@ -370,3 +370,23 @@ test('the question survives a notice the client sends as its own message after i
   assert.match(lifted, /A task notice from the client/)
   assert.match(lifted, /PreToolUse:Write hook additional context/)
 })
+
+test('a long run keeps the rules whole: of the time and command notices only the newest counts', async () => {
+  const { liftClientContext, clientContextBlock } = await import('../lib/native.mjs')
+  const note = (text) => ({ role: 'user', content: `<system-reminder>\n${text}\n</system-reminder>` })
+  const rules = `# AGENTS.md instructions for /w\n\n<INSTRUCTIONS>\n${'规则一条。\n'.repeat(900)}</INSTRUCTIONS>`
+  const messages = [{ role: 'user', content: rules }, note('<multi_agent_role>You are a.</multi_agent_role>'), { role: 'user', content: '修一下' }]
+  for (let i = 0; i < 400; i++) {
+    messages.push({ role: 'assistant', content: `第 ${i} 步` },
+      note(`<current_time_reminder>It is step ${i} UTC.</current_time_reminder>`), note(`<command_sessions>running ${i}</command_sessions>`))
+  }
+  messages.push({ role: 'assistant', content: '好' }, note('别的提醒甲'), { role: 'assistant', content: '好' }, note('别的提醒乙'))
+  const { convo, lifted } = liftClientContext(messages)
+  const block = clientContextBlock(lifted)
+  assert.equal(block.match(/规则一条。/g).length, 900)
+  assert.match(block, /multi_agent_role/)
+  assert.ok(block.includes('别的提醒甲') && block.includes('别的提醒乙'))
+  assert.deepEqual(lifted.match(/It is step \d+/g), ['It is step 399'])
+  assert.deepEqual(lifted.match(/running \d+/g), ['running 399'])
+  assert.ok(!JSON.stringify(convo).includes('current_time_reminder'))
+})
