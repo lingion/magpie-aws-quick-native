@@ -32,6 +32,19 @@ const fork = (name, task, later = []) => [
   mail('NEW_TASK', `/root/${name}`, '/root', task),
   ...later,
 ]
+// The gateway sends neighbouring user messages as one, a blank line between them
+// (mergeTurns and buildChat): this is the shape real requests arrive in.
+const TIME = '<current_time_reminder>It is 2026-12-23 16:58:45 UTC.</current_time_reminder>'
+const partsOf = (c) => (typeof c === 'string' ? [{ type: 'text', text: c }] : c)
+const asSent = (list) => list.reduce((out, m) => {
+  const prev = out.at(-1)
+  if (m.role !== 'user' || prev?.role !== 'user') return [...out, m]
+  const content = typeof prev.content === 'string' && typeof m.content === 'string'
+    ? `${prev.content}\n\n${m.content}`
+    : [...partsOf(prev.content), ...partsOf(m.content).map((p, i) => (i === 0 && p.type === 'text' ? { ...p, text: `\n\n${p.text}` } : p))]
+  return [...out.slice(0, -1), { role: 'user', content }]
+}, [])
+const sentFork = (name, task, later = []) => asSent([...fork(name, task), reminder(TIME), ...later])
 const steps = [
   { role: 'assistant', content: '开始', tool_calls: [call('w1', 'exec_command', { cmd: 'ls' })] },
   { role: 'tool', tool_call_id: 'w1', content: 'Widget.swift' },
@@ -290,4 +303,175 @@ test('pictures of a message between agents stay with it', async () => {
   const m = mail('NEW_TASK', '/root/a', '/root', TASK)
   const [out] = adoptSubagent([{ role: 'user', content: [{ type: 'text', text: m.content }, image] }])
   assert.deepEqual(out.content, [{ type: 'text', text: TASK }, image])
+})
+
+const userText = (list) => list.filter((m) => m.role === 'user').map((m) => partsOf(m.content).map((p) => p.text ?? '').join('')).join('\n')
+
+test('native: a fork whose notice and task arrive as one message opens with its own task', { timeout: 30_000 }, async () => {
+  const h = nativeHarness()
+  const ask = (later) => h.bridge.handle({ model: 'smart', stream: false, tools: [exec], messages: sentFork('widget', TASK, later) }, { sessionKey: 's#joined' })
+  try {
+    const first = ask([])
+    const { ws, tid } = await h.priming()
+    await h.loadSkill(ws, tid)
+    checkFork(ws.userMessages()[1].payload?.text ?? ws.userMessages()[1].text)
+    reply(ws, tid, '做完了')
+    assert.equal((await first).status, 200)
+    const second = ask([{ role: 'assistant', content: '做完了' }, mail('MESSAGE', '/root/widget', '/root', '再补测试'), reminder(TIME)])
+    await until(() => ws.userMessages().length >= 3, 'the follow-up')
+    const p = ws.userMessages()[2]
+    assert.equal(p.thread_id, tid)
+    const text = p.payload?.text ?? p.text
+    assert.match(text, /Message from \/root:\n再补测试/)
+    assert.ok(!text.includes(PARENT_ASK) && !text.includes(TASK))
+    reply(ws, tid, '好的')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    h.restore()
+  }
+})
+
+test('text path: a fork that arrives as one message opens with its own task too', { timeout: 20_000 }, async () => {
+  const h = textHarness()
+  try {
+    const pending = h.ask({ stream: false, tools: [exec], messages: sentFork('widget', TASK) })
+    const ws = await h.socket()
+    const tid = await turnAt(ws, 1)
+    checkFork(ws.userMessages()[0].text)
+    reply(ws, tid, '好的')
+    assert.equal((await pending).status, 200)
+  } finally { h.restore() }
+})
+
+test('a joined fork ends with the bare task, and opens the same way on every later request', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const first = adoptSubagent(sentFork('widget', TASK))
+  assert.equal(first.at(-1).content, TASK)
+  checkFork(userText(first))
+  const later = adoptSubagent(sentFork('widget', TASK, steps))
+  assert.deepEqual(later.slice(0, first.length), first)
+  assert.deepEqual(later.slice(first.length), steps)
+  // A task the agent later sent to itself does not become the opening.
+  const own = [...steps, { role: 'assistant', content: '交给自己' }, mail('NEW_TASK', '/root/widget', '/root/widget', '继续')]
+  const again = adoptSubagent(sentFork('widget', TASK, own))
+  assert.deepEqual(again.slice(0, first.length), first)
+  assert.equal(again.at(-1).content, '继续')
+})
+
+test('a joined fork of a fork takes its own task; a short one brings notes', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const own = `画图标：${'一个一个来。'.repeat(60)}`
+  const nested = adoptSubagent(asSent([...fork('widget', TASK), reminder(TIME), ...steps, reminder(NOTICE), mail('NEW_TASK', '/root/widget/icons', '/root/widget', own), reminder(TIME)]))
+  assert.equal(nested.at(-1).content, own)
+  assert.ok(!userText(nested).includes(TASK))
+  const short = adoptSubagent(sentFork('widget', '做第二项')).at(-1).content
+  assert.ok(short.startsWith('做第二项\n\nNotes from the main chat'))
+  assert.ok(short.includes(PARENT_ASK))
+})
+
+test('a joined fork with a picture keeps it with the task', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+  const list = fork('widget', TASK)
+  list.push({ role: 'user', content: [{ type: 'text', text: list.pop().content }, image] })
+  const out = adoptSubagent(asSent([...list, reminder(TIME)]))
+  assert.deepEqual(out.at(-1).content, [{ type: 'text', text: TASK }, image])
+  assert.ok(!userText(out).includes(PARENT_ASK))
+})
+
+test('a report joined with reminders or with a second report is said in plain words', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const root = [{ role: 'user', content: PARENT_ASK }, { role: 'assistant', content: '等结果' }]
+  const out = adoptSubagent(asSent([...root, reminder(TIME), mail('FINAL_ANSWER', '/root', '/root/a', '甲做完'), mail('FINAL_ANSWER', '/root', '/root/b', '乙做完'), reminder(TIME)]))
+  assert.equal(out.length, 3, 'one message stays one')
+  assert.equal(out[2].content, [reminder(TIME).content, 'Result of the sub-agent /root/a:\n甲做完', reminder(TIME).content, 'Result of the sub-agent /root/b:\n乙做完'].join('\n\n'))
+  assert.deepEqual(out.slice(0, 2), root)
+})
+
+test('a fork notice or a task quoted in a message or a report starts no fork', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const quote = `${reminder(NOTICE).content}\n\n${mail('NEW_TASK', '/root/x', '/root', 'x').content}`
+  const asked = [{ role: 'user', content: PARENT_ASK }, { role: 'assistant', content: '嗯' }, { role: 'user', content: `看这段记录：\n\n${quote}` }]
+  assert.equal(adoptSubagent(asked), asked)
+  const reported = adoptSubagent([...asked.slice(0, 2), mail('FINAL_ANSWER', '/root', '/root/a', `日志如下：\n\n${quote}\n\n以上。`)])
+  assert.equal(reported[0].content, PARENT_ASK)
+  assert.ok(reported.at(-1).content.includes(quote) && reported.at(-1).content.endsWith('以上。'))
+})
+
+test('a fork keeps the setup the gateway joined after the words of the user', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const setup = '# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n规则一\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>'
+  const list = adoptSubagent(asSent([
+    { role: 'user', content: '修一下组件' }, { role: 'user', content: setup }, { role: 'assistant', content: '好' },
+    reminder('<command_sessions>none</command_sessions>'), reminder('<developer_instructions>说中文</developer_instructions>'), { role: 'assistant', content: '嗯' },
+    reminder(NOTICE), mail('NEW_TASK', '/root/widget', '/root', TASK), reminder(TIME),
+  ]))
+  const all = userText(list)
+  assert.match(all, /规则一/)
+  assert.match(all, /<cwd>\/repo<\/cwd>/)
+  assert.match(all, /说中文/)
+  assert.ok(!all.includes('修一下组件'))
+})
+
+const agents = (dir) => `# AGENTS.md instructions for ${dir}\n\n<INSTRUCTIONS>\n规则 ${dir}\n</INSTRUCTIONS>`
+const ownFork = [reminder(NOTICE), mail('NEW_TASK', '/root/widget', '/root', TASK), reminder(TIME)]
+
+test('rules quoted by the user do not replace the rules of the session', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const quoted = { role: 'user', content: `别的仓库里写着：\n\n${agents('/QUOTED')}\n\n为什么？` }
+  for (const head of [agents('/REAL'), `修一下\n\n${agents('/REAL')}`]) {
+    const all = userText(adoptSubagent(asSent([{ role: 'user', content: head }, { role: 'assistant', content: '好' }, quoted, { role: 'assistant', content: '嗯' }, ...ownFork])))
+    assert.match(all, /规则 \/REAL/)
+    assert.ok(!all.includes('QUOTED'))
+  }
+})
+
+test('a picture the parent got from a tool stays with the parent', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+  const out = adoptSubagent(asSent([{ role: 'user', content: PARENT_ASK }, { role: 'assistant', content: '好' }, { role: 'user', content: [image] }, ...ownFork]))
+  assert.ok(!JSON.stringify(out).includes('image_url'))
+  assert.equal(out.at(-1).content, TASK)
+})
+
+test('words the user adds before the first reply leave the opening as it was', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+  const before = [{ role: 'user', content: PARENT_ASK }, { role: 'assistant', content: '好' }, ...ownFork]
+  const first = adoptSubagent(asSent(before))
+  for (const added of ['顺便改 Y', [{ type: 'text', text: '看图' }, image]]) {
+    for (const tail of [[], [reminder(TIME)]]) {
+      const later = adoptSubagent(asSent([...before, { role: 'user', content: added }, ...tail]))
+      assert.deepEqual(later.slice(0, first.length), first)
+      const rest = JSON.stringify(later.slice(first.length))
+      assert.ok(rest.includes(typeof added === 'string' ? added : '看图'))
+      assert.equal(rest.includes('image_url'), typeof added !== 'string')
+    }
+  }
+})
+
+test('a fork whose setup arrives in the same message opens with its task', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const out = adoptSubagent(asSent([{ role: 'user', content: agents('/REAL') }, ...ownFork]))
+  assert.equal(out.at(-1).content, TASK)
+  assert.match(userText(out), /规则 \/REAL/)
+  assert.ok(!userText(out).includes('Message Type:'))
+})
+
+test('long inputs with unclosed blocks take no noticeable time', async () => {
+  const { adoptSubagent } = await import('../lib/subagent.mjs')
+  const parent = (text) => asSent([{ role: 'user', content: text }, { role: 'assistant', content: '好' }, ...ownFork])
+  const inputs = [
+    parent(`日志${'\n'.repeat(60_000)}完`),
+    parent('x\n\n# AGENTS.md instructions for /a\n\n'.repeat(12_000)),
+    parent('x\n\n<environment_context>\n\n'.repeat(18_000)),
+    [{ role: 'user', content: `${ownFork.map((m) => m.content).join('\n\n')}${'\n\n<system-reminder>\nabc'.repeat(18_000)}` }],
+  ]
+  for (const input of inputs) {
+    const began = performance.now()
+    adoptSubagent(input)
+    const took = performance.now() - began
+    assert.ok(took < 500, `${Math.round(took)} ms`)
+  }
 })
