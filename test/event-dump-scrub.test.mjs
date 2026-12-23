@@ -3,7 +3,7 @@
 // Read touched: tokens, keys, credentials. Nothing secret may reach the file.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { scrub, dumpValue } from '../lib/native.mjs'
+import { scrub, dumpValue } from '../lib/scrub.mjs'
 
 const secrets = {
   'an OpenAI-shaped key': 'sk-proj-abcdefghijklmnopqrstuvwxyz012345',
