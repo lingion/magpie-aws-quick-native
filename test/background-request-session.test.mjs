@@ -12,6 +12,7 @@
 //    the other way round;
 //  - a background request leaves the chat's own record alone;
 //  - two requests without tools share a record only under the same system text;
+//  - a turn of the chat without tools leaves the chat's record a chat's record;
 //  - turns answered on another thread are sent along when the chat comes back;
 //  - an answer that is only an empty code block is an empty turn (502).
 import test from 'node:test'
@@ -285,4 +286,24 @@ test('native: the results of a call made elsewhere are written out, not sent as 
     const results = FakeSocket.open.flatMap((ws) => ws.frames).filter((f) => f.type !== 'user_message' && JSON.stringify(f).includes('other-1'))
     assert.deepEqual(results, [])
   } finally { await bridge.close().catch(() => {}) }
+}))
+
+for (const [what, extra] of [['without tools', {}], ['with tool_choice none', { tools: TOOLS, tool_choice: 'none' }]]) {
+  test(`a turn of the chat ${what} leaves its record a chat's record`, { timeout: 30_000 }, withHarness(async (h) => {
+    const start = [CHAT, { role: 'user', content: 'start' }]
+    const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+    try {
+      const chat = await nativeAsk(bridge, { messages: start }, 'started')
+      const mid = await h.ask({ ...extra, messages: [...start, { role: 'assistant', content: 'started' }, { role: 'user', content: 'sum up' }] }, 'summed up')
+      assert.equal(mid.tid, chat.tid)
+      const next = await nativeAsk(bridge, { messages: rewritten(CHAT) }, 'going on')
+      assert.equal(next.tid, chat.tid, h.logs.join('\n'))
+    } finally { await bridge.close().catch(() => {}) }
+  }))
+}
+
+test('a chat that starts with tool_choice none is a chat with tools', { timeout: 30_000 }, withHarness(async (h) => {
+  const chat = await h.ask({ tools: TOOLS, tool_choice: 'none', messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT) }, 'going on')
+  assert.equal(next.tid, chat.tid)
 }))
