@@ -111,8 +111,9 @@ const withHarness = (fn) => async () => {
   const h = harness()
   try { await fn(h) } finally { h.restore() }
 }
-// The history the client holds was rewritten, so only the session id is left.
-const rewritten = (sys) => [sys, { role: 'user', content: 'rewritten' }, { role: 'assistant', content: 'an answer from elsewhere' }, { role: 'user', content: '继续' }]
+// The client rewrote the history around the thread's reply: the exact match
+// fails, and only the session id finds the thread. `said` is the reply it kept.
+const rewritten = (sys, said = 'an answer from elsewhere') => [sys, { role: 'user', content: 'rewritten' }, { role: 'assistant', content: said }, { role: 'user', content: '继续' }]
 
 test('a chat with tools does not continue the thread of a background request', { timeout: 30_000 }, withHarness(async (h) => {
   const job = await h.ask({ messages: [JOB, { role: 'user', content: 'rollout' }] }, '{"memories":[]}')
@@ -125,7 +126,7 @@ test('a background request neither continues nor replaces the record of the chat
   const job = await h.ask({ messages: rewritten(JOB) }, '{"memories":[]}')
   assert.notEqual(job.tid, chat.tid)
   assert.equal(h.record().threadId, chat.tid)
-  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT) }, 'going on')
+  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT, 'started') }, 'going on')
   assert.equal(next.tid, chat.tid, 'the chat still finds its own thread')
 }))
 
@@ -137,7 +138,7 @@ test('a chat with tools takes the record over from a background request', { time
 
 test('without tools, the session id continues a thread only under the same system text', { timeout: 30_000 }, withHarness(async (h) => {
   const chat = await h.ask({ messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
-  const same = await h.ask({ messages: rewritten(CHAT) }, 'going on')
+  const same = await h.ask({ messages: rewritten(CHAT, 'started') }, 'going on')
   assert.equal(same.tid, chat.tid)
   const job = await h.ask({ messages: rewritten(JOB) }, '{"memories":[]}')
   assert.notEqual(job.tid, chat.tid)
@@ -296,7 +297,7 @@ for (const [what, extra] of [['without tools', {}], ['with tool_choice none', { 
       const chat = await nativeAsk(bridge, { messages: start }, 'started')
       const mid = await h.ask({ ...extra, messages: [...start, { role: 'assistant', content: 'started' }, { role: 'user', content: 'sum up' }] }, 'summed up')
       assert.equal(mid.tid, chat.tid)
-      const next = await nativeAsk(bridge, { messages: rewritten(CHAT) }, 'going on')
+      const next = await nativeAsk(bridge, { messages: rewritten(CHAT, 'summed up') }, 'going on')
       assert.equal(next.tid, chat.tid, h.logs.join('\n'))
     } finally { await bridge.close().catch(() => {}) }
   }))
@@ -304,6 +305,39 @@ for (const [what, extra] of [['without tools', {}], ['with tool_choice none', { 
 
 test('a chat that starts with tool_choice none is a chat with tools', { timeout: 30_000 }, withHarness(async (h) => {
   const chat = await h.ask({ tools: TOOLS, tool_choice: 'none', messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
-  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT) }, 'going on')
+  const next = await h.ask({ tools: TOOLS, messages: rewritten(CHAT, 'started') }, 'going on')
   assert.equal(next.tid, chat.tid)
 }))
+
+// Live 2026-12-23, Codex: the gateway moved the chat back to an account whose
+// record of an hour before named another thread. Only the newest message was
+// sent there and the model asked which project this was about.
+const viaText = (h) => ({ ask: (body, answer) => h.ask({ tools: TOOLS, ...body }, answer), close: async () => {} })
+const viaNative = (h) => {
+  const bridge = createNativeBridge({ backend: { session: h.session }, sessions: h.sessions, identity: h.identity, log: h.log })
+  return { ask: (body, answer) => nativeAsk(bridge, body, answer), close: () => bridge.close().catch(() => {}) }
+}
+for (const [path, open] of [['text path', viaText], ['native', viaNative]]) {
+  test(`${path}: a session id does not continue a thread whose words are not in the history`, { timeout: 30_000 }, withHarness(async (h) => {
+    const p = open(h)
+    try {
+      const old = await p.ask({ messages: [CHAT, { role: 'user', content: 'start' }] }, 'started')
+      const next = await p.ask({ messages: rewritten(CHAT) }, 'going on')
+      assert.notEqual(next.tid, old.tid)
+      assert.ok(next.sent.includes('rewritten'), 'the history goes along to the new thread')
+    } finally { await p.close() }
+  }))
+
+  test(`${path}: a thread a background job opened is not continued, even with its later reply in the history`, { timeout: 30_000 }, withHarness(async (h) => {
+    const p = open(h)
+    try {
+      const job = await h.ask({ messages: [JOB, { role: 'user', content: 'rollout' }] }, '{"memories":[]}')
+      // What 0.2.0 left behind: the chat was answered on the job's thread.
+      const record = h.record()
+      h.sessions.set(`sess:${sessionKeyScope()}:${SID}`, { ...record, toolless: false, toolNames: ['shell'], replyKey: '', replyText: replyContent({ role: 'assistant', content: 'which project?' }) })
+      const next = await p.ask({ messages: rewritten(CHAT, 'which project?') }, 'going on')
+      assert.notEqual(next.tid, job.tid)
+      assert.ok(next.sent.includes('rewritten'), 'the history goes along to the new thread')
+    } finally { await p.close() }
+  }))
+}
