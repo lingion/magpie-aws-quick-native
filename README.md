@@ -180,7 +180,7 @@ cannot be turned into a claim that the machine is offline.
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
 | Offline claims | Routing text states the session's device name and the exact prefix of its tools, says the device is connected and working, and forbids calling it offline. A turn that opens by calling the connected device offline, or that ends without a tool call after Quick's `no connector id` error, is repaired on the same thread first: the device is registered again under its id and the model is told the exact names. Only if that fails too is the request started over on a fresh thread (once). After the error shows up in the reasoning, a turn has 45 seconds to call a tool before it is repaired; reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
 | Stream cutoffs | A turn cut off while only reasoning continues once on the same thread; after 4 minutes of thinking it fails with 422, which clients do not retry |
-| advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on. A smart retry that hits the usage limit still returns 429. The text-convention path already did this |
+| advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on, on both paths and across host restarts (`advanced-refused.json`, next to the session records). After 6 hours the next new conversation asks for advanced again; running conversations stay on smart. An account that has served advanced before is switched only when it is refused again at least 10 minutes later with no advanced answer in between. A smart retry that hits the usage limit still returns 429 |
 | Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; without this plugin, upstream magpie-aws-quick can be used instead |
 
 ## How it hooks in
@@ -245,7 +245,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 73 files, 448 node --test regression cases
+├── test/               # 74 files, 458 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -383,7 +383,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (448 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (458 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
