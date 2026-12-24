@@ -98,3 +98,18 @@ test('json parser: a need_tool object after an unpaired backtick is run', () => 
   check(PARSERS.json, `Press the \` key. ${OBJ}\n`, 1)
   check(PARSERS.json, `Press the \` key. ${OBJ}`, 1)
 })
+
+// A call held behind an unpaired backtick must not be read again for every chunk.
+for (const [kind, make] of Object.entries(PARSERS)) {
+  test(`${kind} parser: a large call held after an unpaired backtick does not stall the stream`, () => {
+    const call = `<tool_call>{"name":"write","arguments":{"content":"${'x'.repeat(300_000)}"}}</tool_call>\n`
+    const time = (head) => {
+      const started = performance.now()
+      assert.equal(run(make, head + call, 40).calls.length, 1)
+      return performance.now() - started
+    }
+    const plain = time('Now I write it. ')
+    const held = time('Press the ` key. ')
+    assert.ok(held < 5 * plain + 200, `held ${Math.round(held)} ms, plain ${Math.round(plain)} ms`)
+  })
+}
