@@ -184,7 +184,9 @@ test('a json-mode prompt full of tools keeps the guard and fits the frame', () =
   }
   const prompt = buildHonestJsonPrompt(tools, 'Primary working directory: /Users/lingion_k/sleepy\nPlatform: darwin', [], { prefsBudget: 12 * 1024, noDevice: true })
   assert.ok(prompt.includes(NO_DEVICE_GUARD), 'the guard is in the prompt before the clip')
-  const payload = { outpostId: 'outpost', text: '读一下 README', custom_prompt: 'calling context' }
+  // The builder keeps the catalog within a normal turn's room by naming what it
+  // cannot describe, so it takes a long turn beside it to make the clip run.
+  const payload = { outpostId: 'outpost', text: '读一下 README '.repeat(2500), custom_prompt: 'calling context' }
   const dropped = setInstructions(payload, prompt, '', 'thread-1', { head: NO_DEVICE_GUARD })
   assert.ok(dropped > 0, 'the prompt really was over the frame')
   assert.ok(payload.custom_prompt.includes(NO_DEVICE_GUARD), 'the guard survived the clip')
