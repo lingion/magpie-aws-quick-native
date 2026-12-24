@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSessionStore, keyForSession } from '../lib/oauth.mjs'
+import { createSessionStore, keyForSession, maskAccount } from '../lib/oauth.mjs'
 import { importAccountTexts } from '../lib/import.mjs'
 
 const dirFor = () => mkdtempSync(join(tmpdir(), 'import-keeps-'))
@@ -57,4 +57,12 @@ test('a file saved with a byte-order mark imports from a folder', async () => {
   writeFileSync(join(folder, 'a.json'), '\uFEFF' + file('a@example.com'))
   const [r] = await importAccountTexts([folder], { dir: dirFor(), fetchImpl: vendor('a@example.com') })
   assert.equal(r.type, 'success')
+})
+
+test('the import log does not spell out the account address', async () => {
+  const logs = []
+  await importAccountTexts([file('someone@example.com')], { dir: dirFor(), fetchImpl: vendor('someone@example.com'), log: (l) => logs.push(l) })
+  assert.ok(logs.join('\n').includes('s***@example.com'), logs.join('\n'))
+  assert.ok(!logs.join('\n').includes('someone@'))
+  assert.equal(maskAccount('arn:aws:quicksight:us-east-1:1:user/default/fake.person@example.com'), 'arn:aws:quicksight:us-east-1:1:user/default/f***@example.com')
 })
