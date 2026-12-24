@@ -266,11 +266,8 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
         // by the exact messages that arrived.
         if (process.env.AWS_QUICK_DUMP_DIR) {
           try {
-            const fs = await import('node:fs')
-            const path = await import('node:path')
-            const n = (globalThis.__aqDumpN = (globalThis.__aqDumpN ?? 0) + 1)
-            fs.mkdirSync(process.env.AWS_QUICK_DUMP_DIR, { recursive: true })
-            fs.writeFileSync(path.join(process.env.AWS_QUICK_DUMP_DIR, `${String(n).padStart(3, '0')}.json`), JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
+            const { writeDump } = await import('./lib/archive.mjs')
+            writeDump(process.env.AWS_QUICK_DUMP_DIR, JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
           } catch { /* dump only */ }
         }
         // The bridge may replay a conversation it could not resume (its device
