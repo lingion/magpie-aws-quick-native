@@ -233,3 +233,47 @@ test('a resend waiting on a request that is then cancelled stays on the same thr
     await h.done()
   }
 })
+
+test('a newer request that takes over a stuck thread ends the older one instead of stranding it', async () => {
+  const h = harness({ busyWaitMs: 300 })
+  try {
+    const { history, tid } = await h.firstTurn()
+    const a = h.req([...history, user('second request')])
+    const am = await h.nth(3)
+    h.say(am, 'partial ')
+    const b = h.req([...history, user('a newer question')])
+    const x = await h.nth(4)
+    const older = await within(a, 3000)
+    assert.notEqual(older, 'still waiting')
+    assert.ok(older.status >= 400, 'a cut-off answer is not reported as complete')
+    assert.equal(x.m.thread_id, tid)
+    assert.equal(x.ws, am.ws, 'the older request did not close the device under the newer one')
+    assert.equal(x.ws.readyState, 1)
+    h.answer(x, 'newer answer')
+    assert.equal(await content(await within(b, 3000)), 'newer answer')
+    assert.equal(h.bridge.deviceCount, 1)
+  } finally {
+    await h.done()
+  }
+})
+
+test('the next question goes out only once the stopped turn has ended, and its tail does not end it', async () => {
+  const h = harness({ busyWaitMs: 300 })
+  try {
+    const { history } = await h.firstTurn()
+    h.req([...history, user('second request')]).catch(() => {})
+    const am = await h.nth(3)
+    h.ev(am, 'thinking_delta', { delta: 'working' })
+    const b = h.req([...history, user('a newer question')])
+    await until(() => am.ws.of('stop_generation').length, 'the stop')
+    await sleep(100)
+    assert.equal(h.sent.length, 3, 'nothing is sent while the stop is unconfirmed')
+    h.ev(am, 'turn_aborted')
+    const x = await h.nth(4)
+    h.ev(x, 'message_complete')
+    h.answer(x, 'newer answer')
+    assert.equal(await content(await within(b, 3000)), 'newer answer')
+  } finally {
+    await h.done()
+  }
+})
