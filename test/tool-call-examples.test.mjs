@@ -63,3 +63,43 @@ test('json parser: a json block after closed code is still a call', () => {
     assert.equal(run(PARSERS.json, `\`\`\`\n{"a":1}\n\`\`\`\n\`\`\`json\n${OBJ}\n\`\`\``, size).calls.length, 1)
   }
 })
+
+const INDENTED = {
+  'an indented block after a blank line': `Example:\n\n    ${TAG}\n\nDone.`,
+  'an indented block at the start': `    ${TAG}\nDone.`,
+  'a tab-indented block': `Example:\n\n\t${TAG}\nDone.`,
+  'a later line of an indented block': `Example:\n\n    run this:\n\n    ${TAG}\nDone.`,
+  'an indented need_tool object': `Example:\n\n    ${OBJ}\n\nDone.`,
+  'an indented json fence': `Example:\n\n    \`\`\`json\n    ${OBJ}\n    \`\`\`\n\nDone.`,
+  'an indented block after a list has ended': `- one\n\nThat was the list.\n\n    ${TAG}`,
+}
+
+for (const [kind, make] of Object.entries(PARSERS)) {
+  for (const [where, answer] of Object.entries(INDENTED)) {
+    test(`${kind} parser: a call shown inside ${where} stays text`, () => {
+      for (const size of [1, 7, 10000]) {
+        const got = run(make, answer, size)
+        assert.deepEqual(got.calls, [], `chunks of ${size}`)
+        assert.equal(got.text, answer, `chunks of ${size}`)
+      }
+    })
+  }
+
+  test(`${kind} parser: an indented call that markdown does not render as code is still a call`, () => {
+    for (const answer of [
+      `I will run it.\n    ${TAG}`,
+      `- step one\n\n    ${TAG}`,
+      `1. step one\n\n    more of step one\n\n    ${TAG}`,
+      `- step one\nwrapped line\n\n    ${TAG}`,
+      `Two:\n\n${TAG}\n    ${TAG}`,
+      `Short indent:\n\n   ${TAG}`,
+    ]) {
+      const want = answer.startsWith('Two:') ? 2 : 1
+      for (const size of [1, 7, 10000]) assert.equal(run(make, answer, size).calls.length, want, `${answer} / ${size}`)
+    }
+  })
+
+  test(`${kind} parser: an indented fence line in an example does not swallow a later call`, () => {
+    for (const size of [1, 7, 10000]) assert.equal(run(make, `Example:\n\n    \`\`\`\n\nNow:\n${TAG}`, size).calls.length, 1)
+  })
+}
