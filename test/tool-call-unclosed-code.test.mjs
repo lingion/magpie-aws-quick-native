@@ -58,3 +58,43 @@ for (const [kind, make] of Object.entries(PARSERS)) {
 test('json parser: a json block after a quoted fence left open is run', () => {
   check(PARSERS.json, `> \`\`\`\n> npm test\n\`\`\`json\n${OBJ}\n\`\`\``, 1)
 })
+
+// A run of backticks opens a span only when a run of the same length closes it.
+const UNPAIRED = {
+  'one backtick on the same line': ['Press the ` key. ', '\n'],
+  'one backtick at the end of the reply': ['Press the ` key. ', ''],
+  'two backticks closed by none of that length': ['Type `` then ` here. ', '\n'],
+  'a backtick paired only on a later line': ['Press the ` key. ', '\nThen run `ls`.\n'],
+  'one backtick on the line before': ['Press the ` key.\nNow: ', ' done\n'],
+}
+
+const SPANS = {
+  'a span around the whole block': `Write \`${TAG}\` in the docs.`,
+  'a span that closes further along the line': `Write \`${TAG} like so\` in the docs.`,
+  'a span around the bare tag': 'Wrap it in `<tool_call>` tags.',
+  'a span opened after an unpaired run of another length': `Type \`\` or \`${TAG}\` here.`,
+  'a span around a block written over several lines': 'Write `<tool_call>\n{"name":"shell","arguments":{"cmd":"ls"}}\n</tool_call>` there.',
+  'a span at the very end of the reply': `\`${TAG}\``,
+}
+
+for (const [kind, make] of Object.entries(PARSERS)) {
+  for (const [where, [before, after]] of Object.entries(UNPAIRED)) {
+    test(`${kind} parser: a call after ${where} is run`, () => check(make, `${before}${TAG}${after}`, 1))
+  }
+  for (const [where, answer] of Object.entries(SPANS)) {
+    test(`${kind} parser: ${where} stays text`, () => check(make, answer, 0, answer))
+  }
+  test(`${kind} parser: an unpaired backtick does not hide a call whose arguments hold one`, () => {
+    check(make, 'Press the ` key. <tool_call>{"name":"shell","arguments":{"cmd":"echo `date`"}}</tool_call>\n', 1)
+  })
+}
+
+test('tag parser: the call is returned as soon as its line ends', () => {
+  const parser = createToolCallParser()
+  assert.equal(parser.push(`Press the \` key. ${TAG}\n`).calls.length, 1)
+})
+
+test('json parser: a need_tool object after an unpaired backtick is run', () => {
+  check(PARSERS.json, `Press the \` key. ${OBJ}\n`, 1)
+  check(PARSERS.json, `Press the \` key. ${OBJ}`, 1)
+})
