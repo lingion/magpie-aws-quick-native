@@ -23,12 +23,30 @@ else {
 }
 `)
 chmodSync(join(bin, 'powershell.exe'), 0o755)
-if (!skip) {
-  Object.defineProperty(process, 'platform', { value: 'win32' })
+// The pretended Windows lasts for this file's tests only. `bun test` runs
+// every file in one process, so what is not put back here is what every later
+// file runs on: a win32 that is not there and a home folder that is a temp
+// directory.
+const real = {
+  platform: Object.getOwnPropertyDescriptor(process, 'platform'),
+  env: Object.fromEntries(['HOME', 'USERPROFILE', 'PATH'].map((k) => [k, process.env[k]])),
+}
+test.before(() => {
+  if (skip) return
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
   process.env.HOME = bin // no real profiles.json is read
   process.env.USERPROFILE = bin
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`
-}
+})
+test.after(() => {
+  if (skip) return
+  if (real.platform) Object.defineProperty(process, 'platform', real.platform)
+  else delete process.platform
+  for (const [k, v] of Object.entries(real.env)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+})
 
 const { readQuickCredentials } = await import('../lib/wincred.mjs')
 const { createCredManBackend } = await import('../lib/credman.mjs')
