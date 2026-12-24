@@ -55,10 +55,11 @@ const scene = (fn) => async () => {
   globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
   globalThis.WebSocket = FakeSocket
   const bridges = []
+  const logs = []
   const host = () => {
     const b = createNativeBridge({
       backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
-      sessions: createSessionStore({ file: join(dir, 'threads.json') }), identity: `restart-${dir}`, log() {},
+      sessions: createSessionStore({ file: join(dir, 'threads.json') }), identity: `restart-${dir}`, log: (l) => logs.push(l), busyWaitMs: 500,
     })
     bridges.push(b)
     return b
@@ -96,7 +97,7 @@ const scene = (fn) => async () => {
     ws.emit({ type: 'message_complete', thread_id, payload: {} })
     return { sent: m, body: await (await pending).json() }
   }
-  try { await fn({ request, callThenRestart, finish }) } finally {
+  try { await fn({ request, callThenRestart, finish, host, logs }) } finally {
     for (const b of bridges) await b.close().catch(() => {})
     ;[globalThis.fetch, globalThis.WebSocket] = real
     rmSync(dir, { recursive: true, force: true })
@@ -164,6 +165,48 @@ test('the second turn after a restart uses the normal way again', { timeout: 20_
   await again
   assert.equal(ws.of('stop_generation').length, 1)
   assert.ok(!m.payload.text.includes('output-0'))
+}))
+
+// A turn that called a tool and then answered, followed by a restart and a
+// resumed client session: its history comes back with a new head and ends on an
+// assistant message. Nothing waits for those results any more, and a
+// tool_result sent from the new device is answered with nothing.
+const resumed = async (s, later = []) => {
+  const { logs } = s
+  const { reply, next, socket } = await s.callThenRestart()
+  const history = [...start, reply, ...results(reply)]
+  const first = s.request(next, history)
+  await s.finish(await socket(), first, 'all good')
+  await next.close()
+  const at = open.length
+  const third = s.host()
+  const pending = s.request(third, [start[0], { role: 'user', content: 'notes of an earlier session' }, ...history.slice(1), { role: 'assistant', content: 'all good' }, ...later])
+  const ws = await until(() => open[at], 'the third socket')
+  const sent = await until(() => ws.of('user_message')[0], 'the question')
+  const thread_id = sent.payload.thread_id
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'still fine' } })
+  ws.emit({ type: 'message_complete', thread_id, payload: {} })
+  const body = await (await pending).json()
+  assert.ok(logs.some((l) => l.includes('resumed session resent its history')), logs.join('\n'))
+  assert.equal(body.choices[0].message.content, 'still fine')
+  assert.equal(ws.of('tool_result').length, 0, 'no result is sent to a device that never made the call')
+  return sent.payload.text
+}
+
+test('a resumed session does not send again the results its finished turn already had', { timeout: 20_000 }, scene(async (s) => {
+  assert.ok(!(await resumed(s)).includes('output-0'))
+}))
+
+test('results from after the thread\'s own last reply go along in the message', { timeout: 20_000 }, scene(async (s) => {
+  const text = await resumed(s, [
+    { role: 'user', content: 'and now lint' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'elsewhere', type: 'function', function: { name: 'shell', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'elsewhere', content: 'lint-output' },
+    { role: 'assistant', content: 'lint is clean' },
+  ])
+  assert.match(text, /lint-output/)
+  assert.match(text, /and now lint/)
+  assert.ok(!text.includes('output-0'))
 }))
 
 test('reboundText keeps small outputs and the question whole and fits the room', () => {
