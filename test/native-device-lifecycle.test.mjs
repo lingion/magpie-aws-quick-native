@@ -171,3 +171,25 @@ test('a request cancelled while queued for setup registers and primes nothing', 
     await h.done()
   }
 })
+
+for (const [how, lose] of [
+  ['the reply is lost', () => { throw Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' }) }],
+  ['a gateway answers 504', () => ({ status: 504 })],
+]) {
+  test(`a registration applied upstream when ${how} is unregistered again`, async () => {
+    const h = harness()
+    const account = new Set()
+    h.net.answer = async (e) => {
+      if (e.eventType === 'putOutpost') { account.add(e.eventBody.putOutpost.outpostId); return lose() }
+      if (e.eventType === 'unregisterOutpost') account.delete(e.eventBody.unregisterOutpost.outpostId)
+      return { status: 200 }
+    }
+    try {
+      await h.bridge.handle(body([user('A')]))
+      assert.ok(h.of('putOutpost').length >= 1)
+      await until(() => account.size === 0, 'no device left on the account')
+    } finally {
+      await h.done()
+    }
+  })
+}
