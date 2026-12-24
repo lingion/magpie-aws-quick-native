@@ -211,3 +211,25 @@ test('a request cancelled while it waits for a free connection answers at once',
     await h.done()
   }
 })
+
+test('a resend waiting on a request that is then cancelled stays on the same thread', async () => {
+  const h = harness()
+  try {
+    const { history, tid } = await h.firstTurn()
+    const ac = new AbortController()
+    const a = h.req([...history, user('second request')], { signal: ac.signal })
+    const am = await h.nth(3)
+    h.ev(am, 'thinking_delta', { delta: 'working' })
+    const b = h.req([...history, user('second request')])
+    await until(() => h.logs.some((l) => l.includes('is busy; waiting')), 'the busy wait')
+    ac.abort()
+    await a
+    const x = await h.nth(4)
+    assert.equal(x.m.thread_id, tid)
+    assert.ok(!x.m.text.includes('first request'), 'the history is not written again')
+    h.answer(x, 'second answer')
+    assert.equal(await content(await b), 'second answer')
+  } finally {
+    await h.done()
+  }
+})
