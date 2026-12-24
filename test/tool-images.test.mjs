@@ -138,24 +138,57 @@ test('a result that does not say when it was read gets no file from disk', async
   }
 })
 
-test('a path that goes through a symbolic link or ".." is refused', async () => {
+test('a ".." path is refused, a symbolic link that was there before the read is followed', async () => {
   mkdirSync(join(dir, 'private'))
   mkdirSync(join(dir, 'work'))
   file('private/kept.png')
   symlinkSync(join(dir, 'private'), join(dir, 'work', 'shortcut'))
   symlinkSync(join(dir, 'private', 'kept.png'), join(dir, 'work', 'alias.png'))
+  symlinkSync('shortcut/kept.png', join(dir, 'work', 'relative.png'))
   for (const path of [
-    join(dir, 'work', 'alias.png'),
-    join(dir, 'work', 'shortcut', 'kept.png'),
     `${dir}/work/../private/kept.png`,
     `file://${dir}/work/%2e%2e/private/kept.png`,
-    `file://${join(dir, 'work', 'alias.png')}`,
   ]) {
     const got = await filled(path)
     assert.equal(imagesOf(got.messages[1].content).length, 0, path)
-    assert.match(got.note, /not attached: .*(symbolic link|"\.\.")/, path)
+    assert.match(got.note, /not attached: .*"\.\."/, path)
   }
-  assert.equal(imagesOf((await filled(join(dir, 'private', 'kept.png'))).messages[1].content).length, 1)
+  for (const path of [
+    join(dir, 'work', 'alias.png'),
+    join(dir, 'work', 'shortcut', 'kept.png'),
+    join(dir, 'work', 'relative.png'),
+    `file://${join(dir, 'work', 'alias.png')}`,
+    join(dir, 'private', 'kept.png'),
+  ]) {
+    const got = await filled(path)
+    assert.equal(imagesOf(got.messages[1].content).length, 1, `${path} ${got.note}`)
+  }
+})
+
+test('a symbolic link made or retargeted after the read is refused', async () => {
+  const at = join(dir, 'moved')
+  mkdirSync(at)
+  for (const name of ['first', 'second']) { mkdirSync(join(at, name)); writeFileSync(join(at, name, 'p.png'), PNG) }
+  symlinkSync(join(at, 'first'), join(at, 'folder'))
+  symlinkSync(join(at, 'first', 'p.png'), join(at, 'alias.png'))
+  symlinkSync(join(at, 'first'), join(at, 'inner'))
+  symlinkSync(join(at, 'inner', 'p.png'), join(at, 'chain.png'))
+  // Milliseconds kept, so that the wait only has to exceed the clock slack.
+  const read = new Date().toISOString()
+  const content = JSON.stringify({ output: `Completed At: ${read}\nShowing binary file of type image/png` })
+  await new Promise((r) => setTimeout(r, 2100))
+  for (const name of ['folder', 'alias.png', 'inner']) rmSync(join(at, name))
+  symlinkSync(join(at, 'second'), join(at, 'folder'))
+  symlinkSync(join(at, 'second', 'p.png'), join(at, 'alias.png'))
+  symlinkSync(join(at, 'second'), join(at, 'inner'))
+  symlinkSync(join(at, 'second', 'p.png'), join(at, 'new.png'))
+  for (const name of ['folder/p.png', 'alias.png', 'chain.png', 'new.png']) {
+    const got = await filled(join(at, name), { content })
+    assert.equal(imagesOf(got.messages[1].content).length, 0, name)
+    assert.match(got.note, /not attached: a symbolic link .*read it again/, name)
+  }
+  // The files themselves did not change.
+  assert.equal(imagesOf((await filled(join(at, 'second', 'p.png'), { content })).messages[1].content).length, 1)
 })
 
 test('disk pictures can be switched off', async () => {
