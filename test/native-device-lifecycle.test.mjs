@@ -271,3 +271,30 @@ test('a call made while the old turn settles is answered as not executed', async
     await h.done()
   }
 })
+
+test('a thread whose turn Quick ended on a call is rebound for that reason, and the log says so', async () => {
+  const h = harness()
+  try {
+    const first = h.bridge.handle(body([user('read it')]), { sessionKey: 'ended' })
+    const ws = await h.socket(0)
+    await h.primeOk(ws)
+    const wire = h.of('putOutpost')[0].capabilities[0].tools[0].name
+    ws.ev('tool_call', { tool_call_id: 'c1', tool_name: wire, arguments: {} })
+    ws.ev('message_complete')
+    const reply = (await (await first).json()).choices[0].message
+    await until(() => h.of('unregisterOutpost').length, 'the device to close')
+    const second = h.bridge.handle(body([user('read it'), reply, { role: 'tool', tool_call_id: 'c1', content: 'R' }]), { sessionKey: 'ended' })
+    const next = await h.socket(1)
+    await until(() => next.of('stop_generation').length, 'the stop')
+    next.emit({ type: 'turn_aborted', thread_id: ws.users()[0].thread_id, payload: {} })
+    await until(() => next.users().length, 'the message with the result')
+    next.emit({ type: 'text_delta', thread_id: ws.users()[0].thread_id, payload: { delta: 'it says R' } })
+    next.emit({ type: 'message_complete', thread_id: ws.users()[0].thread_id, payload: {} })
+    assert.equal(await text(await second), 'it says R')
+    const rebinding = h.logs.find((l) => l.includes('rebinding thread'))
+    assert.match(rebinding ?? '', /turn already ended/)
+    assert.ok(!h.logs.some((l) => l.includes('closed device for finished thread')), 'a thread that goes on is not called finished')
+  } finally {
+    await h.done()
+  }
+})
