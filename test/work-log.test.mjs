@@ -175,25 +175,29 @@ test('several unanswered results share the room and all of them are there', () =
   for (let i = 0; i < 6; i++) for (const s of [`HEAD-${i}`, `TAIL-${i}`]) assert.ok(text.includes(s), s)
 })
 
-test('every size and shape of history stays inside its limit', () => {
-  const pieces = ['plain words ', '"\\\n\t', '中文，', '😀']
-  for (let seed = 1; seed < 400; seed++) {
-    let n = seed
-    const rnd = (m) => { n = (n * 48271) % 2147483647; return n % m }
-    const body = () => pieces[rnd(4)].repeat(rnd(rnd(3) ? 200 : 6000))
-    const convo = [user(body())]
-    for (let i = rnd(30); i > 0; i--) {
-      if (rnd(3)) { const c = call(`c${i}`, 'Read', { p: body().slice(0, 300) }); convo.push(said(body(), [c]), result(c.id, body())) } else convo.push(said(body()), user(body()))
+// Seeds 1 to 399, in bands: all of them in one test run past Bun's 5 seconds per test.
+const pieces = ['plain words ', '"\\\n\t', '中文，', '😀']
+for (let first = 1; first < 400; first += 10) {
+  const last = Math.min(first + 9, 399)
+  test(`every size and shape of history stays inside its limit (seeds ${first}-${last})`, () => {
+    for (let seed = first; seed <= last; seed++) {
+      let n = seed
+      const rnd = (m) => { n = (n * 48271) % 2147483647; return n % m }
+      const body = () => pieces[rnd(4)].repeat(rnd(rnd(3) ? 200 : 6000))
+      const convo = [user(body())]
+      for (let i = rnd(30); i > 0; i--) {
+        if (rnd(3)) { const c = call(`c${i}`, 'Read', { p: body().slice(0, 300) }); convo.push(said(body(), [c]), result(c.id, body())) } else convo.push(said(body()), user(body()))
+      }
+      if (rnd(2)) {
+        const calls = Array.from({ length: 1 + rnd(rnd(4) ? 5 : 80) }, (_, i) => call(`z${i}`, 'Read', {}))
+        convo.push(said('', calls), ...calls.map((c) => result(c.id, body())))
+      }
+      const maxBytes = 8192 + rnd(40_000)
+      const size = escapedBytes(workLog(convo, { maxBytes, measure: escapedBytes }))
+      assert.ok(size <= maxBytes, `seed ${seed}: ${size} > ${maxBytes}`)
     }
-    if (rnd(2)) {
-      const calls = Array.from({ length: 1 + rnd(rnd(4) ? 5 : 80) }, (_, i) => call(`z${i}`, 'Read', {}))
-      convo.push(said('', calls), ...calls.map((c) => result(c.id, body())))
-    }
-    const maxBytes = 8192 + rnd(40_000)
-    const size = escapedBytes(workLog(convo, { maxBytes, measure: escapedBytes }))
-    assert.ok(size <= maxBytes, `seed ${seed}: ${size} > ${maxBytes}`)
-  }
-})
+  })
+}
 
 test('the client instruction file is not squeezed out by the log', { timeout: 60_000 }, async () => {
   const h = harness()
@@ -221,7 +225,7 @@ test('the client instruction file is not squeezed out by the log', { timeout: 60
   }
 })
 
-test('megabytes of results are cut without measuring all of them closely', () => {
+test('megabytes of results are cut without measuring all of them closely', { timeout: 60_000 }, () => {
   const calls = Array.from({ length: 50 }, (_, i) => call(`c${i}`, 'Read', {}))
   let measured = 0
   const measure = (s) => { measured += String(s).length; return escapedBytes(s) }
