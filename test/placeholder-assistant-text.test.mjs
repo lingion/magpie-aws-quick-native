@@ -60,3 +60,10 @@ test('the cleared turn renders without the placeholder', () => {
   assert.equal(convo[1].content, '')
   assert.ok(!JSON.stringify(convo).includes('"None"'))
 })
+
+test('keeps a reply that is only the word, on a turn that called no tool', () => {
+  for (const content of ['None', 'null', [{ type: 'text', text: 'None' }]]) {
+    const messages = [{ role: 'user', content: 'which tests failed? answer in one word' }, { role: 'assistant', content }]
+    assert.equal(dropPlaceholderText(messages), messages, JSON.stringify(content))
+  }
+})
