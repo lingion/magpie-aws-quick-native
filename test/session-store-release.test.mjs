@@ -177,3 +177,38 @@ test('within one millisecond, a key stored again and again keeps the last record
   assert.equal(b.peek('k')?.threadId, 't-4')
   assert.equal(open(f, frozen).peek('k')?.threadId, 't-4')
 })
+
+// A record stored twice in one millisecond is dated a millisecond ahead of the
+// clock. Dropping it has to cover that copy too.
+const threads = (f) => readFileSync(f.file, 'utf8').match(/t-\d/g)
+
+test('within one millisecond, a record stored twice and then dropped leaves the file', () => {
+  const f = files()
+  const a = open(f, frozen)
+  a.set('k', { threadId: 't-1' }); a.set('k', { threadId: 't-2' }); a.flush()
+  a.drop('k')
+  a.flush()
+  assert.equal(threads(f), null)
+  assert.equal(open(f, frozen).peek('k'), undefined)
+})
+
+test('within one millisecond, a record stored twice and then cleared leaves the file', () => {
+  const f = files()
+  const a = open(f, frozen)
+  a.set('k', { threadId: 't-1' }); a.set('k', { threadId: 't-2' }); a.flush()
+  a.clear()
+  assert.equal(threads(f), null)
+})
+
+test('within one millisecond, a key another instance stores after the drop is kept', () => {
+  const f = files()
+  const a = open(f, frozen)
+  a.set('k', { threadId: 't-1' }); a.flush()
+  a.drop('k')
+  a.set('other', { threadId: 'x' })
+  const b = open(f, frozen)
+  b.set('k', { threadId: 't-2' }); b.flush()
+  a.flush()
+  assert.equal(open(f, frozen).peek('k')?.threadId, 't-2')
+  assert.equal(a.peek('k')?.threadId, 't-2')
+})
