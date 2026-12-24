@@ -137,3 +137,43 @@ test('a full store drops the oldest rows, not the ones in use', () => {
     assert.equal(s.peek('live')?.threadId, 't-live')
   } finally { Date.now = real }
 })
+
+// A clock that does not move: on a fast machine two stores of one key fall in
+// the same millisecond (first seen on Linux runners).
+const frozen = { now: () => 1_800_000_000_000 }
+
+test('within one millisecond, the record another instance stores after the take is the one read', () => {
+  const f = files()
+  const a = open(f, frozen)
+  a.set('k', { threadId: 't-1' }); a.flush()
+  const b = open(f, frozen)
+  a.take('k')
+  b.set('k', { threadId: 't-2' })
+  assert.equal(a.peek('k')?.threadId, 't-2')
+  assert.equal(open(f, frozen).peek('k')?.threadId, 't-2')
+})
+
+test('within one millisecond, a changed record put back replaces the one taken', () => {
+  const f = files()
+  const a = open(f, frozen)
+  a.set('k', { threadId: 't-1' }); a.flush()
+  const b = open(f, frozen)
+  const e = a.take('k')
+  a.set('k', { ...e, threadId: 't-2' })
+  assert.equal(b.peek('k')?.threadId, 't-2')
+  b.flush()
+  assert.equal(open(f, frozen).peek('k')?.threadId, 't-2')
+})
+
+test('within one millisecond, a key stored again and again keeps the last record', () => {
+  const f = files()
+  const a = open(f, frozen)
+  const b = open(f, frozen)
+  for (const n of [1, 2, 3, 4]) {
+    const s = n % 2 ? a : b
+    s.set('k', { threadId: `t-${n}` }); s.flush()
+  }
+  assert.equal(a.peek('k')?.threadId, 't-4')
+  assert.equal(b.peek('k')?.threadId, 't-4')
+  assert.equal(open(f, frozen).peek('k')?.threadId, 't-4')
+})
