@@ -101,3 +101,45 @@ test('one account\'s rest does not hold another account back', async () => {
   await assert.rejects(host('rt-same', iss).backend.session())
   assert.equal(iss.posts, 2)
 })
+
+// Fails the refresh once per step and checks that the endpoint is left alone for
+// exactly `rest` afterwards, then asked again.
+async function assertRests(rt, steps) {
+  let status
+  const iss = { posts: 0, fetch: async () => { iss.posts++; return json(status, {}) } }
+  const { backend } = host(rt, iss)
+  await atTime(async (pass) => {
+    for (const [i, [answer, rest]] of steps.entries()) {
+      status = answer
+      await assert.rejects(backend.session())
+      assert.equal(iss.posts, i + 1, `step ${i + 1}: the previous rest was too long`)
+      pass(rest - 1000)
+      await assert.rejects(backend.session())
+      assert.equal(iss.posts, i + 1, `step ${i + 1}: rested less than ${rest / 1000} s`)
+      pass(1000)
+    }
+    await assert.rejects(backend.session())
+    assert.equal(iss.posts, steps.length + 1, 'the last rest was too long')
+  })
+}
+const sec = 1000
+const min = 60 * sec
+
+test('the first rejection after many throttles rests five minutes', async () => {
+  await assertRests('rt-throttled-then-refused', [
+    [429, 15 * sec], [429, 30 * sec], [429, 1 * min], [429, 2 * min], [429, 4 * min],
+    [401, 5 * min], [401, 10 * min],
+  ])
+})
+
+test('the first throttle after several rejections rests fifteen seconds', async () => {
+  await assertRests('rt-refused-then-throttled', [
+    [401, 5 * min], [401, 10 * min], [401, 20 * min],
+    [429, 15 * sec], [429, 30 * sec],
+  ])
+})
+
+test('failures of one kind keep doubling up to their cap', async () => {
+  await assertRests('rt-always-refused', [5, 10, 20, 40, 60, 60].map((m) => [401, m * min]))
+  await assertRests('rt-always-throttled', [15, 30, 60, 120, 240, 300, 300].map((s) => [429, s * sec]))
+})
