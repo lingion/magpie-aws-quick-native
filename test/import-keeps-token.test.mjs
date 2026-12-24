@@ -2,7 +2,7 @@
 // the rotated one must end up somewhere on disk.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSessionStore, keyForSession } from '../lib/oauth.mjs'
@@ -50,4 +50,11 @@ test('re-import stores a known account\'s rotated token before anything else', a
   let during
   await importAccountTexts([file('a@example.com')], { dir, fetchImpl: vendor('a@example.com', () => { during = store.get(key).tokens.refresh_token }) })
   assert.equal(during, 'rt-kept-next')
+})
+
+test('a file saved with a byte-order mark imports from a folder', async () => {
+  const folder = dirFor()
+  writeFileSync(join(folder, 'a.json'), '\uFEFF' + file('a@example.com'))
+  const [r] = await importAccountTexts([folder], { dir: dirFor(), fetchImpl: vendor('a@example.com') })
+  assert.equal(r.type, 'success')
 })
