@@ -239,6 +239,24 @@ test('the gate stays off when the user\'s own message talks about offline device
   }
 })
 
+test('the gate stays off when the user quotes the fault or pastes it in a code fence', { timeout: 30_000 }, async () => {
+  for (const asked of ['你刚才说“设备已离线，无法执行命令”，这是为什么？', '这是什么意思？\n```\n你的电脑和 Quick 断开了\n```']) {
+    const h = harness()
+    try {
+      const pending = h.bridge.handle(request(asked))
+      const p0 = await h.priming(0)
+      await h.loadSkill(p0.ws, p0.tid)
+      h.say(p0.ws, p0.tid, CLAIM)
+      const res = await pending
+      assert.equal((await res.json()).choices[0].message.content, CLAIM, asked)
+      assert.equal(FakeSocket.open.length, 1, 'no restart')
+    } finally {
+      await h.bridge.close().catch(() => {})
+      h.restore()
+    }
+  }
+})
+
 test('a turn that calls a client tool is delivered unchanged, its text first', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
