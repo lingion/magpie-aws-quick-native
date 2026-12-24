@@ -1,0 +1,60 @@
+// Code that Markdown has already ended, or never opened, must not hide a real call.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHonestJsonParser, createToolCallParser } from '../lib/tools.mjs'
+
+const TAG = '<tool_call>{"name":"shell","arguments":{"cmd":"ls"}}</tool_call>'
+const OBJ = '{"status":"need_tool","calls":[{"name":"shell","input":{"cmd":"ls"}}]}'
+const PARSERS = { json: () => createHonestJsonParser({ isKnownTool: () => true }), tag: createToolCallParser }
+
+function run(make, answer, size) {
+  const parser = make()
+  let text = ''
+  const calls = []
+  for (let i = 0; i < answer.length; i += size) {
+    const r = parser.push(answer.slice(i, i + size))
+    text += r.text
+    calls.push(...r.calls)
+  }
+  const end = parser.end()
+  return { text: text + end.text, calls: [...calls, ...end.calls.filter((c) => !calls.includes(c))] }
+}
+
+// The same result fed whole, in pieces and one character at a time.
+function check(make, answer, calls, text) {
+  for (const size of [1, 7, 10000]) {
+    const got = run(make, answer, size)
+    assert.equal(got.calls.length, calls, `${JSON.stringify(answer)} in chunks of ${size}`)
+    if (text !== undefined) assert.equal(got.text, text, `${JSON.stringify(answer)} in chunks of ${size}`)
+  }
+}
+
+const ENDED = {
+  'a quoted fence left open, after a blank line': ['> ```\n> npm test\n\nNow I run it.\n', TAG],
+  'a quoted fence left open, on the next line': ['> ```\n> npm test\n', TAG],
+  'a doubly quoted fence left open': ['> > ```\n> > npm test\n> Back one level.\n> ', TAG],
+  'a fence on a list item left open': ['- ```\n  npm test\n\nNow I run it.\n', TAG],
+  'a fence inside a list item left open': ['1. Run:\n\n   ```\n   npm test\n\nNow I run it.\n', TAG],
+  'a quoted fence closed without the quote mark': ['> ```\n> npm test\n```\n', TAG],
+}
+
+const STILL_OPEN = {
+  'a quoted fence': `> \`\`\`\n> ${TAG}\n> \`\`\`\nDone.`,
+  'a quoted fence with a bare quote line': `> \`\`\`\n> a\n>\n> ${TAG}\n> \`\`\`\nDone.`,
+  'a list fence with a blank line in it': `- \`\`\`\n  a\n\n  ${TAG}\n  \`\`\`\nDone.`,
+  'a fence at the margin with a blank line in it': `- item\n\`\`\`\na\n\nb\n${TAG}\n\`\`\`\nDone.`,
+  'an unquoted fence holding quoted lines': `\`\`\`\n> a\n\n${TAG}\n\`\`\`\nDone.`,
+}
+
+for (const [kind, make] of Object.entries(PARSERS)) {
+  for (const [where, [before, call]] of Object.entries(ENDED)) {
+    test(`${kind} parser: a call after ${where} is run`, () => check(make, `${before}${call}\n`, 1))
+  }
+  for (const [where, answer] of Object.entries(STILL_OPEN)) {
+    test(`${kind} parser: a call shown inside ${where} stays text`, () => check(make, answer, 0, answer))
+  }
+}
+
+test('json parser: a json block after a quoted fence left open is run', () => {
+  check(PARSERS.json, `> \`\`\`\n> npm test\n\`\`\`json\n${OBJ}\n\`\`\``, 1)
+})
