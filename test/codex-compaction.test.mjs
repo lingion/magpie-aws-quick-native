@@ -122,7 +122,7 @@ function textHarness() {
     session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }),
   }
   const sessions = createSessionStore()
-  const identity = `empty-turn-${++seq}`
+  const identity = `codex-compaction-${++seq}`
   const ask = (body, options = {}, effortHeader) => handleChatCompletions({
     body: { model: 'smart', ...body },
     outpostMgr: { ensure: async () => outpost },

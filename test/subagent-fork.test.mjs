@@ -141,7 +141,7 @@ function textHarness() {
     session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }),
   }
   const sessions = createSessionStore()
-  const identity = `empty-turn-${++seq}`
+  const identity = `subagent-fork-${++seq}`
   const ask = (body, options = {}, effortHeader) => handleChatCompletions({
     body: { model: 'smart', ...body },
     outpostMgr: { ensure: async () => outpost },
