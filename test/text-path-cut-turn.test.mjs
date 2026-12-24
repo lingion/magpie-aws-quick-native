@@ -54,3 +54,53 @@ for (const event of ['turn_aborted', 'stream_ended']) {
     })
   }
 }
+
+// A compaction request can take several turns: only the one whose text is handed
+// over says whether that text was cut short.
+const CHECKPOINT = 'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task, so that it can seamlessly continue the work.'
+const REFUSAL = 'I\'m AWS Quick, not a Codex CLI coding agent.'
+const SUMMARY = `## Progress\n- Task: restore the button colour\n${'- detail of the work done so far\n'.repeat(12)}## Next\n- Run the button tests`
+
+async function compact(identity, stream, turns) {
+  const restore = installFakes(async () => new Response('{}', { status: 200 }))
+  try {
+    const messages = [{ role: 'user', content: 'fix the button colour' }, { role: 'assistant', content: 'done' }, { role: 'user', content: CHECKPOINT }]
+    const pending = handleChatCompletions({ body: { model: 'smart', stream, messages }, outpostMgr: { ensure: async () => fakeOutpost() }, options: { identity } })
+    for (const [i, [text, end]] of turns.entries()) {
+      const { ws, m } = await userMessage(i + 1)
+      if (text) ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: text } })
+      ws.emit({ type: end, thread_id: m.thread_id, payload: {} })
+    }
+    const res = await pending
+    assert.equal(res.status, 200)
+    if (!stream) {
+      const [choice] = JSON.parse(await res.text()).choices
+      return { text: choice.message.content, finish: choice.finish_reason }
+    }
+    const choices = (await res.text()).split('\n\n').filter((b) => b.startsWith('data: {')).map((b) => JSON.parse(b.slice(6)).choices?.[0]).filter(Boolean)
+    return { text: choices.map((c) => c.delta.content ?? '').join(''), finish: choices.at(-1).finish_reason }
+  } finally {
+    restore()
+  }
+}
+
+for (const stream of [false, true]) {
+  const how = stream ? 'streamed' : 'whole'
+  for (const [name, first] of [['refused', REFUSAL], ['empty', '']]) {
+    test(`a ${how} summary asked for again after a ${name} attempt that was cut off finishes normally`, async () => {
+      const got = await compact(`cut-retry-${name}-${stream}`, stream, [[first, 'turn_aborted'], [SUMMARY, 'message_complete']])
+      assert.deepEqual(got, { text: SUMMARY, finish: 'stop' })
+    })
+  }
+
+  test(`a ${how} summary put together from the conversation after cut off attempts finishes normally`, async () => {
+    const got = await compact(`cut-fallback-${stream}`, stream, [[REFUSAL, 'turn_aborted'], [REFUSAL, 'stream_ended']])
+    assert.match(got.text, /fix the button colour/)
+    assert.equal(got.finish, 'stop')
+  })
+
+  test(`a ${how} summary that was itself cut off finishes as cut short`, async () => {
+    const got = await compact(`cut-summary-${stream}`, stream, [[REFUSAL, 'message_complete'], [SUMMARY, 'stream_ended']])
+    assert.deepEqual(got, { text: SUMMARY, finish: 'length' })
+  })
+}
