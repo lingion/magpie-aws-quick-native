@@ -25,6 +25,9 @@ import {
 
 const port = Number(process.env.PORT || 8742)
 const host = process.env.HOST || '127.0.0.1'
+// Anyone who reaches this proxy may call it: pictures are read from this disk
+// only for callers on this machine.
+if (!['127.0.0.1', '::1', 'localhost'].includes(host)) process.env.AWS_QUICK_LOCAL_IMAGES = '0'
 const sessionDir = process.env.QUICK_SESSION_DIR
 if (!sessionDir) {
   console.error('QUICK_SESSION_DIR is required')
