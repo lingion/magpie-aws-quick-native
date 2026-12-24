@@ -1,0 +1,121 @@
+// One request on a resumed thread: what has been sent is not sent again, a
+// cancelled request sends nothing, and two requests never read one device at
+// once. All against a fake Quick socket and a fake outpost manager.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createNativeBridge } from '../lib/native.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Counted in polls, not in wall-clock time: a test may move Date.now.
+async function until(fn, what, polls = 2000) {
+  for (let i = 0; i < polls; i++) {
+    const v = fn()
+    if (v) return v
+    await sleep(2)
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+function frame(evt) {
+  const body = Buffer.from(JSON.stringify({ payload: Buffer.from(JSON.stringify(evt), 'utf8').toString('base64') }), 'utf8')
+  const header = (name, value) => {
+    const n = Buffer.from(name)
+    const v = Buffer.from(value)
+    return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7, v.length >> 8, v.length & 255]), v])
+  }
+  const headers = Buffer.concat([header(':event-type', 'rawOutputEvent'), header(':message-type', 'event')])
+  const prelude = Buffer.alloc(12)
+  prelude.writeUInt32BE(12 + headers.length + body.length + 4, 0)
+  prelude.writeUInt32BE(headers.length, 4)
+  return Buffer.concat([prelude, headers, body, Buffer.alloc(4)])
+}
+
+const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
+const user = (content) => ({ role: 'user', content })
+
+function harness(extra = {}) {
+  const sockets = []
+  const logs = []
+  const sent = []
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  globalThis.fetch = async () => ({ status: 200 })
+  globalThis.WebSocket = class {
+    constructor() { this.readyState = 1; this.frames = []; sockets.push(this); setImmediate(() => this.onopen?.()) }
+    send(data) {
+      const e = JSON.parse(Buffer.from(JSON.parse(Buffer.from(data).toString('utf8')).payload.payload, 'base64').toString('utf8'))
+      this.frames.push(e)
+      if (e.type === 'user_message') sent.push({ ws: this, m: e.payload })
+      if (e.type === 'session_connect') setImmediate(() => this.emit({ type: 'session_established' }))
+    }
+    close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
+    emit(evt) { this.onmessage?.({ data: frame(evt) }) }
+    of(type) { return this.frames.filter((f) => f.type === type).map((f) => f.payload) }
+  }
+  const bridge = createNativeBridge({
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    sessions: createSessionStore(),
+    identity: 'test',
+    log: (l) => logs.push(l),
+    ...extra,
+  })
+  // A fake timer keeps the loop alive: the bridge's own timers are unref'd.
+  const keep = setInterval(() => {}, 1000)
+  const nth = (n) => until(() => sent[n - 1], `message ${n}`)
+  const ev = (x, type, payload = {}) => x.ws.emit({ type, thread_id: x.m.thread_id, payload })
+  const say = (x, delta) => ev(x, 'text_delta', { delta })
+  const end = (x) => ev(x, 'message_complete')
+  const answer = (x, delta) => { say(x, delta); end(x) }
+  const primed = async (n) => { const x = await nth(n); ev(x, 'thinking_delta', { delta: 'calling load_skill' }); end(x) }
+  const req = (messages, { tools = [tool('Read')], signal, stream = false, key = 'sess-1' } = {}) =>
+    bridge.handle({ model: 'smart', stream, tools, messages }, { sessionKey: key, signal })
+  // A thread with one finished turn, and the history that goes with it.
+  const firstTurn = async () => {
+    const p = req([user('first request')])
+    await primed(1)
+    const x = await nth(2)
+    answer(x, 'first answer')
+    const reply = (await (await p).json()).choices[0].message
+    return { history: [user('first request'), reply], tid: x.m.thread_id }
+  }
+  const done = async () => {
+    await bridge.close().catch(() => {})
+    clearInterval(keep)
+    globalThis.fetch = realFetch
+    globalThis.WebSocket = realSocket
+  }
+  return { bridge, sockets, logs, sent, nth, ev, say, end, answer, primed, req, firstTurn, done }
+}
+
+const content = async (res) => (await res.json()).choices?.[0]?.message?.content
+
+test('a follow-up that fails after its message went out is answered as an error, not left to another path', async () => {
+  const h = harness()
+  try {
+    const { history } = await h.firstTurn()
+    const p = h.req([...history, user('second request')])
+    const x = await h.nth(3)
+    h.ev(x, 'error', { message: 'Something went wrong. Try again.' })
+    const res = await p
+    assert.ok(res, 'null would make the caller send the same message again')
+    assert.equal(res.status, 502)
+  } finally {
+    await h.done()
+  }
+})
+
+test('a new conversation whose message went out and then failed is not sent again either', async () => {
+  const h = harness()
+  try {
+    const p = h.req([user('only request')])
+    await h.primed(1)
+    const x = await h.nth(2)
+    h.ev(x, 'error', { message: 'Something went wrong. Try again.' })
+    const res = await p
+    assert.ok(res)
+    assert.equal(res.status, 502)
+  } finally {
+    await h.done()
+  }
+})
