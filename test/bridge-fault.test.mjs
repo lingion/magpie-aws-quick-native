@@ -213,3 +213,42 @@ test('a reply that says this session has no device is a bridge fault, as the liv
   assert.equal(isBridgeFault('The device is connected and I read the file.'), false)
   assert.equal(isBridgeFault('我已经读取了文件，内容如下。'), false)
 })
+
+// Ordinary answers that talk about a phone, a network, a cloud service or an
+// application's own pages, or quote a program's output. The gate used to take
+// them for the fault and run the user's request again.
+const ORDINARY = [
+  'adb devices shows the phone as device offline; replug the USB cable.',
+  'The command reports: device offline. Re-authorize USB debugging.',
+  'I ran adb devices: the device is offline. Please re-authorize USB debugging.',
+  'I checked: adb reports the device is offline. Please re-authorize USB debugging on the phone.',
+  'Your laptop is not connected to the VPN, so the clone failed.',
+  'The computer vision service is unavailable in eu-west-1.',
+  'The device is offline in the fleet console, but the other three report in normally.',
+  'The log says `the device is offline, so I cannot run commands`, which comes from line 40.',
+  'Your computer is not connected to the printer.',
+  '手机上的设备显示未连接，需要重新插线。',
+  '手机没有连接到电脑，请检查数据线。',
+  '请先打开 Quick 应用里的设置页，再导出数据。',
+  'Open the Quick app settings page and export the data from there.',
+  '设备列表里没有在线设备，说明模拟器还没启动。',
+]
+
+test('answers about the user\'s phone, network, services or quoted output are not faults', () => {
+  for (const s of ORDINARY) assert.ok(!isBridgeFault(s), `should not match: ${s}`)
+})
+
+test('an ordinary answer is delivered even when it arrives sentence by sentence', async () => {
+  for (const pieces of [
+    ['I ran adb devices: the device is offline. ', 'Please re-authorize USB debugging.'],
+    ['请先打开 Quick 应用', '里的设置页，再导出数据。'],
+    ['The device is offline.', ' That is what the fleet console shows for unit 7; the other units report in normally.'],
+  ]) {
+    const { out } = await drain(holdBridgeFault(from(pieces.map(text), 'end')))
+    assert.deepEqual(out, pieces.map(text))
+  }
+})
+
+test('a claim that is the whole answer is still a fault once the turn ends', async () => {
+  await assert.rejects(drain(holdBridgeFault(from([text('Your device is offline.')], 'end'))), BridgeFaultError)
+})
