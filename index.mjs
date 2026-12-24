@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
+import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -106,7 +106,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
   const identity = String(threadIdentity)
   let bridge = nativeBridges.get(key)
   if (!bridge) {
-    const sessions = createSessionStore({
+    const sessions = sharedSessionStore({
       ttlMs: SESSION_DEFAULTS.ttlMs,
       max: SESSION_DEFAULTS.max,
       file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
@@ -266,11 +266,8 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
         // by the exact messages that arrived.
         if (process.env.AWS_QUICK_DUMP_DIR) {
           try {
-            const fs = await import('node:fs')
-            const path = await import('node:path')
-            const n = (globalThis.__aqDumpN = (globalThis.__aqDumpN ?? 0) + 1)
-            fs.mkdirSync(process.env.AWS_QUICK_DUMP_DIR, { recursive: true })
-            fs.writeFileSync(path.join(process.env.AWS_QUICK_DUMP_DIR, `${String(n).padStart(3, '0')}.json`), JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
+            const { writeDump } = await import('./lib/archive.mjs')
+            writeDump(process.env.AWS_QUICK_DUMP_DIR, JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
           } catch { /* dump only */ }
         }
         // The bridge may replay a conversation it could not resume (its device

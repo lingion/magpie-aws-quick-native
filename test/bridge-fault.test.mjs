@@ -7,7 +7,7 @@
 // fault of the bridge: the gate throws before text reaches the client.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BridgeFaultError, hasFaultSignature, holdBridgeFault, isBridgeFault } from '../lib/bridge-fault.mjs'
+import { BridgeFaultError, hasFaultSignature, holdBridgeFault, isBridgeFault, mentionsFault } from '../lib/bridge-fault.mjs'
 
 const REAL_CLAIMS = [
   '设备工具这一批调用返回了 “has no connector id”。上面前几批调用都成功了。',
@@ -212,4 +212,60 @@ test('a reply that says this session has no device is a bridge fault, as the liv
   // A normal answer keeps passing.
   assert.equal(isBridgeFault('The device is connected and I read the file.'), false)
   assert.equal(isBridgeFault('我已经读取了文件，内容如下。'), false)
+})
+
+// Ordinary answers that talk about a phone, a network, a cloud service or an
+// application's own pages, or quote a program's output. The gate used to take
+// them for the fault and run the user's request again.
+const ORDINARY = [
+  'adb devices shows the phone as device offline; replug the USB cable.',
+  'The command reports: device offline. Re-authorize USB debugging.',
+  'I ran adb devices: the device is offline. Please re-authorize USB debugging.',
+  'I checked: adb reports the device is offline. Please re-authorize USB debugging on the phone.',
+  'Your laptop is not connected to the VPN, so the clone failed.',
+  'The computer vision service is unavailable in eu-west-1.',
+  'The device is offline in the fleet console, but the other three report in normally.',
+  'The log says `the device is offline, so I cannot run commands`, which comes from line 40.',
+  'Your computer is not connected to the printer.',
+  '手机上的设备显示未连接，需要重新插线。',
+  '手机没有连接到电脑，请检查数据线。',
+  '请先打开 Quick 应用里的设置页，再导出数据。',
+  'Open the Quick app settings page and export the data from there.',
+  '设备列表里没有在线设备，说明模拟器还没启动。',
+]
+
+test('answers about the user\'s phone, network, services or quoted output are not faults', () => {
+  for (const s of ORDINARY) assert.ok(!isBridgeFault(s), `should not match: ${s}`)
+})
+
+test('an ordinary answer is delivered even when it arrives sentence by sentence', async () => {
+  for (const pieces of [
+    ['I ran adb devices: the device is offline. ', 'Please re-authorize USB debugging.'],
+    ['请先打开 Quick 应用', '里的设置页，再导出数据。'],
+    ['The device is offline.', ' That is what the fleet console shows for unit 7; the other units report in normally.'],
+  ]) {
+    const { out } = await drain(holdBridgeFault(from(pieces.map(text), 'end')))
+    assert.deepEqual(out, pieces.map(text))
+  }
+})
+
+test('a claim that is the whole answer is still a fault once the turn ends', async () => {
+  await assert.rejects(drain(holdBridgeFault(from([text('Your device is offline.')], 'end'))), BridgeFaultError)
+})
+
+test('talk about a fault is recognised however the user writes it', () => {
+  for (const asked of [
+    '你刚才说“设备已离线，无法执行命令”，这是为什么？',
+    '报错如下：\n```\nTool call failed: tool has no connector id\n```',
+    '看看这个\n```\n请打开 Quick 应用\n```',
+    '模型回我“当前会话没有连接的设备”',
+    `${'先说一下背景，这个项目已经做了很久。'.repeat(30)}然后它说你的电脑和 Quick 断开了。`,
+    '手机插着线，它却说我的电脑离线了。',
+    '这不代表设备离线，对吗？',
+    'why does it say the quickway skill is not listed?',
+    'no connector id 不代表设备离线吧？',
+  ]) assert.equal(mentionsFault(asked), true, asked)
+  for (const asked of ['帮我读一下这个文件。', 'Why is the build failing on the server?', '打开设置页看看', '', undefined]) {
+    assert.equal(mentionsFault(asked), false, String(asked))
+  }
 })

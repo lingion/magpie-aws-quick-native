@@ -17,11 +17,14 @@ import { createNativeBridge } from './lib/native.mjs'
 import { prepareAsk } from './lib/ask.mjs'
 import { handleMessages } from './lib/anthropic.mjs'
 import { handleResponses } from './lib/responses.mjs'
+import { writeDump } from './lib/archive.mjs'
 import {
   createSessionStore as createOAuthStore,
   createDirectBackend,
   oauthDeviceId,
 } from './lib/oauth.mjs'
+
+const SECRET_HEADER = /auth|cookie|token|secret|api-?key|credential/i
 
 const port = Number(process.env.PORT || 8742)
 const host = process.env.HOST || '127.0.0.1'
@@ -113,23 +116,24 @@ createServer(async (req, res) => {
     let out
     if (req.method === 'GET' && /\/models$/.test(path)) out = handleModels()
     else if (req.method === 'POST' && /\/(chat\/completions|messages|responses)$/.test(path)) {
-      let raw = ''
-      for await (const c of req) raw += c
+      // Decoded once, whole: a character may be split between two chunks.
+      const chunks = []
+      for await (const c of req) chunks.push(c)
+      const raw = Buffer.concat(chunks).toString('utf8')
       let body
       try { body = JSON.parse(raw || '{}') } catch {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ error: { message: 'request body must be JSON', type: 'invalid_request_error' } }))
       }
       // Request-shape diagnostics (opt in with DUMP_DIR): bodies hold prompts and
-      // tool schemas only, never credentials.
+      // tool schemas; credential headers are blanked.
       if (process.env.DUMP_DIR) {
         try {
-          fs.mkdirSync(process.env.DUMP_DIR, { recursive: true })
           // The path and every header decide whether a session id reaches the
           // plugin at all: a client on /v1/messages stamps it in metadata, not
           // in a header, and only the raw request shows which one it used.
-          const meta = { at: new Date().toISOString(), path: url.pathname, headers: req.headers }
-          fs.writeFileSync(nodePath.join(process.env.DUMP_DIR, `req-${Date.now()}-${crypto.randomUUID().slice(0, 6)}.json`), JSON.stringify({ meta, body }, null, 1))
+          const meta = { at: new Date().toISOString(), path: url.pathname, headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, SECRET_HEADER.test(k) ? '[redacted]' : v])) }
+          writeDump(process.env.DUMP_DIR, JSON.stringify({ meta, body }, null, 1))
         } catch {}
       }
       const chat = async (b, o = {}) => {

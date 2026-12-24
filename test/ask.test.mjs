@@ -293,6 +293,26 @@ test('an example of the markup in any kind of code is not a question', async () 
   assert.equal((await ask(CLIENTS.claude, `\`\`\`npm i\`\`\` first.\n\n${card}`)).calls.length, 1)
 })
 
+test('a card shown in an indented code block is an example, not a question', async () => {
+  const indented = (s, by) => s.replace(/^/gm, by)
+  for (const text of [
+    `The README has this:\n\n${indented(card, '    ')}\n\nThat is all.`,
+    `The README has this:\n\n\t${card}`,
+    `${indented(card, '    ')}`,
+    `Sample:\n\n    function f() {\n\n        return 1\n    }\n    ${card}`,
+  ]) {
+    for (const cut of [0, 7]) {
+      const out = await ask(CLIENTS.claude, text, { cut })
+      assert.equal(out.calls.length, 0, text)
+      assert.equal(out.text, text)
+    }
+  }
+  // an indented line that continues a paragraph, or follows indented code, is not code
+  for (const text of [`Pick one:\n    ${card}`, `Sample:\n\n    x = 1\n\nNow choose.\n\n${card}`]) {
+    assert.equal((await ask(CLIENTS.claude, text)).calls.length, 1, text)
+  }
+})
+
 test('without a question tool a block does not hold back the text after it', async () => {
   const out = await readSse(await prepareAsk(body([]), { memo: createAskMemo() }).convert(sse([card, ' one', ' two'])))
   assert.deepEqual(out.texts.slice(-2), [' one', ' two'])

@@ -223,7 +223,7 @@ test('late output of the stopped turn is not the answer after a repair', async (
   const tid = ws.users()[0].thread_id
   let release
   answer = async (e) => { if (e.eventType === 'putOutpost') await new Promise((r) => { release = r }); return { status: 200 } }
-  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'Your device is offline.' } })
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'Your device is offline, so I cannot run commands.' } })
   await until(() => release, 'the new registration')
   const before = ws.users().length
   ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: ' Please reconnect later.' } })

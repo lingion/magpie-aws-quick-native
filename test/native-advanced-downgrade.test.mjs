@@ -152,7 +152,7 @@ test('an exhausted account found by the smart retry answers 429, and advanced is
   }
 })
 
-test('when smart is refused too, the request falls back and advanced is tried again next time', { timeout: 30_000 }, async () => {
+test('when smart is refused too, the request fails and advanced is tried again next time', { timeout: 30_000 }, async () => {
   const h = harness()
   try {
     const pending = h.bridge.handle(request('read the file'))
@@ -162,7 +162,8 @@ test('when smart is refused too, the request falls back and advanced is tried ag
     h.refuse(p1.ws, p1.tid) // smart priming refused: the request turn is still sent
     await until(() => p1.ws.userMessages().length >= 2, 'the smart request turn')
     h.refuse(p1.ws, p1.tid)
-    assert.equal(await pending, null, 'falls back to the text-convention handler')
+    // The request turn is already on the thread: no other path may send it.
+    assert.equal((await pending)?.status, 502)
 
     const again = h.bridge.handle(request('read another file'))
     const p2 = await h.priming(2)
@@ -186,7 +187,7 @@ test('a smart request refused with "Something went wrong" is not retried', { tim
     h.refuse(p0.ws, p0.tid)
     await until(() => p0.ws.userMessages().length >= 2, 'the request turn')
     h.refuse(p0.ws, p0.tid)
-    assert.equal(await pending, null)
+    assert.equal((await pending)?.status, 502)
     await tick()
     assert.equal(h.bridge.deviceCount, 0)
     assert.ok(!h.logs.some((l) => /retrying once as smart/.test(l)))

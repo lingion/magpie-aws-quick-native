@@ -43,7 +43,7 @@ test('prefixed tool names, other path keys, parts content and file URLs are unde
   assert.equal(imagesOf((await filled(p, { name: 'mcp_ide-tools_read_file' })).messages[1].content).length, 1)
   assert.equal(imagesOf((await filled(p, { name: 'view_file', key: 'AbsolutePath' })).messages[1].content).length, 1)
   assert.equal(imagesOf((await filled(new URL(`file://${p}`).href)).messages[1].content).length, 1)
-  assert.equal(imagesOf((await filled(p, { content: [{ type: 'text', text: 'Showing binary file of type image/png' }] })).messages[1].content).length, 1)
+  assert.equal(imagesOf((await filled(p, { content: [{ type: 'text', text: answer() }] })).messages[1].content).length, 1)
 })
 
 test('the type comes from the file, not from the line', async () => {
@@ -127,6 +127,68 @@ test('a file replaced by one with an older date is not passed off as what was re
   const got = await filled(p, { at: Date.now() - 3600_000 })
   assert.equal(imagesOf(got.messages[1].content).length, 0)
   assert.match(got.note, /changed.*read it again/i)
+})
+
+test('a result that does not say when it was read gets no file from disk', async () => {
+  const p = file('untimed.png')
+  for (const when of ['', 'Completed At: yesterday-ish\n', `Completed At: ${stamp(Date.now() + 86_400_000)}\n`]) {
+    const got = await filled(p, { content: `${when}Showing binary file of type image/png` })
+    assert.equal(imagesOf(got.messages[1].content).length, 0, when)
+    assert.match(got.note, /untimed\.png is not attached/, when)
+  }
+})
+
+test('a ".." path is refused, a symbolic link that was there before the read is followed', async () => {
+  mkdirSync(join(dir, 'private'))
+  mkdirSync(join(dir, 'work'))
+  file('private/kept.png')
+  symlinkSync(join(dir, 'private'), join(dir, 'work', 'shortcut'))
+  symlinkSync(join(dir, 'private', 'kept.png'), join(dir, 'work', 'alias.png'))
+  symlinkSync('shortcut/kept.png', join(dir, 'work', 'relative.png'))
+  for (const path of [
+    `${dir}/work/../private/kept.png`,
+    `file://${dir}/work/%2e%2e/private/kept.png`,
+  ]) {
+    const got = await filled(path)
+    assert.equal(imagesOf(got.messages[1].content).length, 0, path)
+    assert.match(got.note, /not attached: .*"\.\."/, path)
+  }
+  for (const path of [
+    join(dir, 'work', 'alias.png'),
+    join(dir, 'work', 'shortcut', 'kept.png'),
+    join(dir, 'work', 'relative.png'),
+    `file://${join(dir, 'work', 'alias.png')}`,
+    join(dir, 'private', 'kept.png'),
+  ]) {
+    const got = await filled(path)
+    assert.equal(imagesOf(got.messages[1].content).length, 1, `${path} ${got.note}`)
+  }
+})
+
+test('a symbolic link made or retargeted after the read is refused', async () => {
+  const at = join(dir, 'moved')
+  mkdirSync(at)
+  for (const name of ['first', 'second']) { mkdirSync(join(at, name)); writeFileSync(join(at, name, 'p.png'), PNG) }
+  symlinkSync(join(at, 'first'), join(at, 'folder'))
+  symlinkSync(join(at, 'first', 'p.png'), join(at, 'alias.png'))
+  symlinkSync(join(at, 'first'), join(at, 'inner'))
+  symlinkSync(join(at, 'inner', 'p.png'), join(at, 'chain.png'))
+  // Milliseconds kept, so that the wait only has to exceed the clock slack.
+  const read = new Date().toISOString()
+  const content = JSON.stringify({ output: `Completed At: ${read}\nShowing binary file of type image/png` })
+  await new Promise((r) => setTimeout(r, 2100))
+  for (const name of ['folder', 'alias.png', 'inner']) rmSync(join(at, name))
+  symlinkSync(join(at, 'second'), join(at, 'folder'))
+  symlinkSync(join(at, 'second', 'p.png'), join(at, 'alias.png'))
+  symlinkSync(join(at, 'second'), join(at, 'inner'))
+  symlinkSync(join(at, 'second', 'p.png'), join(at, 'new.png'))
+  for (const name of ['folder/p.png', 'alias.png', 'chain.png', 'new.png']) {
+    const got = await filled(join(at, name), { content })
+    assert.equal(imagesOf(got.messages[1].content).length, 0, name)
+    assert.match(got.note, /not attached: a symbolic link .*read it again/, name)
+  }
+  // The files themselves did not change.
+  assert.equal(imagesOf((await filled(join(at, 'second', 'p.png'), { content })).messages[1].content).length, 1)
 })
 
 test('disk pictures can be switched off', async () => {
