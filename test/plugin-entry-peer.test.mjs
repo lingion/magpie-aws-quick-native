@@ -81,8 +81,9 @@ async function send({ host, holderSession = {}, options = {}, dropHolder = false
   await until(() => createSessionStore({ file }).has(recordKey), 'the record on disk')
   const logs = []
   // The sign-in list is unreadable for the look-up of the holding account only:
-  // a directory stands where the file was from the line logged just before it to
-  // the next one. That holds under Node and Bun, and when run as root.
+  // a directory stands where the file was from the line logged just before it
+  // (the last one of the asked account's own attempt) to the next one. That
+  // holds under Node and Bun, and when run as root.
   const signIns = path.join(dir, 'oauth-sessions.json')
   let hidden = false
   let failedReads = 0
@@ -92,7 +93,7 @@ async function send({ host, holderSession = {}, options = {}, dropHolder = false
       rmdirSync(signIns)
       renameSync(`${signIns}.aside`, signIns)
       hidden = false
-    } else if (unreadable && l.includes('looking for that account here')) {
+    } else if (unreadable && !failedReads && l.includes('[native] continuation:')) {
       renameSync(signIns, `${signIns}.aside`)
       mkdirSync(signIns)
       hidden = true
