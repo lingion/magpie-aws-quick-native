@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AwsQuickAuthPlugin } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
-import { createSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
+import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
@@ -106,7 +106,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
   const identity = String(threadIdentity)
   let bridge = nativeBridges.get(key)
   if (!bridge) {
-    const sessions = createSessionStore({
+    const sessions = sharedSessionStore({
       ttlMs: SESSION_DEFAULTS.ttlMs,
       max: SESSION_DEFAULTS.max,
       file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
