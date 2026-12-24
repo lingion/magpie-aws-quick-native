@@ -89,3 +89,12 @@ test('a hand-off behind the client’s own blocks is still recognised', () => {
     assert.ok(!front || r.convo[0].content.includes('A notice from the client'), 'the blocks in front are kept for lifting')
   }
 })
+
+test('XML or JSX the user wrote is not taken for a client block', () => {
+  untouched('<system.webServer>\n  <rewrite><rules><rule name="a" /></rules></rewrite>\n</system.webServer>')
+  untouched('<Tooltip>\n  <Button label="x" />\n</Tooltip>\nwhy does this not render?')
+  untouched('<environment>\n  <name>prod</name>\n</environment>\nwhat does this set?')
+  untouched('<rules>\n  <rule/>\n</rules>')
+  untouched('<UserAgent>\nMozilla\n</UserAgent>')
+  untouched('<systemProperties>\n<a/>\n</systemProperties>')
+})
