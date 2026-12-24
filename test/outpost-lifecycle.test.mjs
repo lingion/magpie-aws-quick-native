@@ -54,3 +54,29 @@ test('a second request during start-up waits for the outpost to answer', { skip,
     agent.remove()
   }
 })
+
+test('an outpost that never becomes healthy is stopped, and the next request starts a new one', { skip, timeout: 30_000 }, async () => {
+  const agent = fakeAgent()
+  const outpost = new Outpost({ agentPath: agent.agentPath })
+  // the health wait itself runs 90 s; fail it at once
+  outpost._waitHealthy = async () => {
+    await until(agent.probed, 'the agent to be up')
+    first = outpost.child
+    throw new Error('health timeout')
+  }
+  let first
+  // probed by hand: the stubbed wait does not call the agent itself
+  const probe = setInterval(() => { if (outpost.base) fetch(`${outpost.base}/health`).catch(() => {}) }, 20)
+  try {
+    const starting = outpost.ensure()
+    await assert.rejects(starting, /health timeout/)
+    assert.equal(outpost.running, false, 'the broken child was kept')
+    await until(() => !alive(first.pid), 'the broken child to exit')
+    await assert.rejects(outpost.ensure(), /health timeout/, 'the broken outpost was handed out as ready')
+  } finally {
+    clearInterval(probe)
+    first?.kill()
+    await outpost.stop()
+    agent.remove()
+  }
+})
