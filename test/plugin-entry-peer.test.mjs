@@ -3,8 +3,7 @@
 // bridge does not exist yet (the state right after a restart).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
+import { mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AwsQuickNativePlugin } from '../index.mjs'
@@ -81,24 +80,34 @@ async function send({ host, holderSession = {}, options = {}, dropHolder = false
   }))
   await until(() => createSessionStore({ file }).has(recordKey), 'the record on disk')
   const logs = []
-  const { readFileSync } = fs
+  // The sign-in list is unreadable for the look-up of the holding account only:
+  // a directory stands where the file was from the line logged just before it to
+  // the next one. That holds under Node and Bun, and when run as root.
+  const signIns = path.join(dir, 'oauth-sessions.json')
+  let hidden = false
+  let failedReads = 0
+  const log = (l) => {
+    logs.push(l)
+    if (hidden) {
+      rmdirSync(signIns)
+      renameSync(`${signIns}.aside`, signIns)
+      hidden = false
+    } else if (unreadable && l.includes('looking for that account here')) {
+      renameSync(signIns, `${signIns}.aside`)
+      mkdirSync(signIns)
+      hidden = true
+      failedReads++
+    }
+  }
   const real = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket }
   FakeSocket.open = []
   globalThis.fetch = async () => ({ status: 200 })
   globalThis.WebSocket = FakeSocket
   try {
-    const hooks = await AwsQuickNativePlugin({ directory: work }, { sessionDir: dir, identityKey: asked, log: (l) => logs.push(l), fetchImpl, ...options })
+    const hooks = await AwsQuickNativePlugin({ directory: work }, { sessionDir: dir, identityKey: asked, log, fetchImpl, ...options })
     const made = await hooks.auth.loader(async () => ({ type: 'api', key: asked, metadata: { mode: 'oauth' } }))
-    const load = async (key) => (await AwsQuickNativePlugin({ directory: work }, { sessionDir: dir, identityKey: key, log: (l) => logs.push(l) })).auth.loader(async () => ({ type: 'api', key, metadata: { mode: 'oauth' } }))
+    const load = async (key) => (await AwsQuickNativePlugin({ directory: work }, { sessionDir: dir, identityKey: key, log })).auth.loader(async () => ({ type: 'api', key, metadata: { mode: 'oauth' } }))
     if (loadHolder) await load(holder)
-    // Only the look-up of the holding account meets the failed read.
-    if (unreadable) {
-      fs.readFileSync = (f, ...rest) => {
-        if (String(f).endsWith('oauth-sessions.json') && new Error().stack.includes('bridgeOfAccount')) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
-        return readFileSync(f, ...rest)
-      }
-      syncBuiltinESMExports()
-    }
     const pending = made.fetch('https://quick.aws.com/magpie-aws-quick/v1/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-session-id': 'conv-1' },
@@ -128,11 +137,9 @@ async function send({ host, holderSession = {}, options = {}, dropHolder = false
     })()
     const res = await pending.finally(() => { done = true })
     await pump
-    return { status: res.status, body: await res.json(), logs: logs.join('\n'), used: [...new Set(FakeSocket.open.map((ws) => new URL(String(ws.url)).host))] }
+    return { status: res.status, failedReads, body: await res.json(), logs: logs.join('\n'), used: [...new Set(FakeSocket.open.map((ws) => new URL(String(ws.url)).host))] }
   } finally {
     Object.assign(globalThis, real)
-    fs.readFileSync = readFileSync
-    syncBuiltinESMExports()
     rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -187,6 +194,7 @@ test('the sessionBinding option reaches the bridge', { timeout: 30_000 }, async 
 for (const loaded of [false, true]) {
   test(`a sign-in list that cannot be read for a moment does not count as signed out (holder ${loaded ? 'loaded' : 'not loaded'})`, { timeout: 60_000 }, async () => {
     const r = await send({ unreadable: true, loadHolder: loaded })
+    assert.equal(r.failedReads, 1, r.logs)
     assert.equal(r.status, loaded ? 200 : 429, r.logs)
     assert.deepEqual(r.used, loaded ? ['holder.example'] : [])
   })
