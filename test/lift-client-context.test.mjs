@@ -390,3 +390,17 @@ test('a long run keeps the rules whole: of the time and command notices only the
   assert.deepEqual(lifted.match(/running \d+/g), ['running 399'])
   assert.ok(!JSON.stringify(convo).includes('current_time_reminder'))
 })
+
+test('two time notices in one message: the later one counts, the other notices stay in order', async () => {
+  const { liftClientContext } = await import('../lib/native.mjs')
+  const note = (text) => `<system-reminder>\n${text}\n</system-reminder>`
+  const time = (t) => note(`<current_time_reminder>It is ${t} UTC.</current_time_reminder>`)
+  const runs = (t) => note(`<command_sessions>${t}</command_sessions>`)
+  const pieces = ['先做这个', time('09:00'), runs('running 1'), note('提醒甲'), '改做那个', time('11:30'), runs('none'), note('提醒乙')]
+  for (const content of [pieces.join('\n\n'), pieces.map((text) => ({ type: 'text', text })), pieces.slice(1).join('\n\n')]) {
+    const { lifted } = liftClientContext([{ role: 'user', content: '开始' }, { role: 'assistant', content: '好' }, { role: 'user', content }])
+    assert.deepEqual(lifted.match(/\d\d:\d\d/g), ['11:30'])
+    assert.deepEqual(lifted.match(/running 1|none/g), ['none'])
+    assert.ok(lifted.indexOf('提醒甲') >= 0 && lifted.indexOf('提醒甲') < lifted.indexOf('提醒乙'))
+  }
+})
