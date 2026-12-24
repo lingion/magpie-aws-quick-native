@@ -247,3 +247,27 @@ test('an abandoned tool call is looked at again when it expires, not a full idle
     await h.done()
   }
 })
+
+test('a call made while the old turn settles is answered as not executed', async () => {
+  const h = harness()
+  try {
+    const first = h.bridge.handle(body([user('first')]), { sessionKey: 'unrun' })
+    const ws = await h.socket(0)
+    await h.primeOk(ws)
+    const wire = h.of('putOutpost')[0].capabilities[0].tools[0].name
+    ws.ev('tool_call', { tool_call_id: 'c1', tool_name: wire, arguments: {} })
+    const reply = (await (await first).json()).choices[0].message
+    const second = h.bridge.handle(body([user('first'), reply, { role: 'tool', tool_call_id: 'c1', content: 'R' }, user('next question')]), { sessionKey: 'unrun' })
+    await until(() => ws.of('tool_result').length, 'the result')
+    ws.ev('tool_call', { tool_call_id: 'late', tool_name: wire, arguments: {} })
+    const told = await until(() => ws.of('tool_result').find((r) => r.tool_call_id === 'late'), 'the answer to the late call')
+    assert.match(JSON.stringify(told), /not executed/i)
+    assert.match(JSON.stringify(told), /"is_?[Ee]rror":true|"status":"error"/)
+    ws.ev('message_complete')
+    await until(() => ws.users().some((u) => u.text.includes('next question')), 'the question')
+    h.answer(ws, 'second answer')
+    assert.equal(await text(await second), 'second answer')
+  } finally {
+    await h.done()
+  }
+})
