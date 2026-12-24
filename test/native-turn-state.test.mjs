@@ -428,3 +428,39 @@ test('a request cancelled while the old turn is still running makes the next one
     await h.done()
   }
 })
+
+test('an older request still in set-up does not end a newer one that is already listening', async () => {
+  // The older request is held while it registers its changed tool list; the
+  // newer one resumes the same thread by another record and starts listening.
+  let release
+  let hold = false
+  let held = 0
+  const gate = new Promise((r) => { release = r })
+  const h = harness({
+    fetchImpl: async (url, init) => {
+      if (hold && !held && String(init?.body ?? '').includes('"eventType":"putOutpost"')) { held++; await gate }
+      return { status: 200 }
+    },
+  })
+  try {
+    const { history, tid } = await h.firstTurn()
+    hold = true
+    const a = h.req([...history, user('older question')], { tools: [tool('Read'), tool('Write')] })
+    await until(() => held, 'the older request in set-up')
+    const b = h.req([...history, user('newer question')])
+    const x = await h.nth(3)
+    assert.equal(x.m.thread_id, tid)
+    h.say(x, 'newer ')
+    release()
+    const older = await within(a, 3000)
+    assert.notEqual(older, 'still waiting')
+    assert.ok(older.status >= 400, 'the older request is the one that ends')
+    h.say(x, 'answer')
+    h.end(x)
+    assert.equal(await content(await within(b, 3000)), 'newer answer')
+    assert.equal(h.sent.length, 3, 'the older question never went out')
+    assert.equal(x.ws.of('stop_generation').length, 0)
+  } finally {
+    await h.done()
+  }
+})
