@@ -87,3 +87,17 @@ test('import repairs an account whose stored token is refused with 403', async (
   assert.deepEqual(sent, ['rt-dead', 'rt-fresh'])
   assert.equal(s.get(key).tokens.refresh_token, 'rt-next')
 })
+
+test('the rest holds for every backend built for the same account', async () => {
+  const iss = refusing(400, { error: 'invalid_grant' })
+  const { make } = host('rt-shared', iss)
+  for (let i = 0; i < 10; i++) await assert.rejects(make().session(), (e) => e.status === 401)
+  assert.equal(iss.posts, 1)
+})
+
+test('one account\'s rest does not hold another account back', async () => {
+  const iss = refusing(400, { error: 'invalid_grant' })
+  await assert.rejects(host('rt-same', iss).backend.session())
+  await assert.rejects(host('rt-same', iss).backend.session())
+  assert.equal(iss.posts, 2)
+})
