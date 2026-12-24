@@ -128,3 +128,80 @@ test('a connect that times out closes its socket, and the next connect opens a f
     assert.equal(w.intervals.size, 0)
   } finally { globalThis.setTimeout = realTimeout; w.restore() }
 })
+
+// How a connect ends, without waiting for it: the handshake wait is bounded at 8 s.
+function outcome(promise) {
+  const seen = { state: 'pending' }
+  promise.then(() => { seen.state = 'resolved' }, (e) => { seen.state = `rejected: ${e.message}` })
+  return seen
+}
+
+test('closing while the session token is still being fetched opens no socket', async () => {
+  const w = world()
+  try {
+    let give
+    const s = w.socket(() => new Promise((r) => { give = r }))
+    const connecting = outcome(s.connect())
+    await s.close()
+    give({ ws_host: 'ws.example', id_token: 't' })
+    await tick(20)
+    assert.match(connecting.state, /^rejected/)
+    assert.equal(w.sockets.length, 0)
+  } finally { w.restore() }
+})
+
+test('closing while the socket is opening ends the connect at once', async () => {
+  const w = world({ open: false })
+  try {
+    const s = w.socket()
+    const connecting = outcome(s.connect())
+    await until(() => w.sockets.length === 1, 'the socket')
+    await s.close()
+    await tick(20)
+    assert.match(connecting.state, /^rejected/)
+    assert.equal(w.open(), 0)
+    assert.equal(w.intervals.size, 0)
+  } finally { w.restore() }
+})
+
+test('closing during the handshake ends the connect and starts no ping', async () => {
+  const w = world({ ack: false })
+  try {
+    const s = w.socket()
+    const connecting = outcome(s.connect())
+    await until(() => w.sockets[0]?.frames.length === 1, 'session_connect')
+    await s.close()
+    await tick(20)
+    assert.match(connecting.state, /^rejected/)
+    assert.equal(w.open(), 0)
+    assert.equal(w.intervals.size, 0)
+  } finally { w.restore() }
+})
+
+test('a socket the server drops during the handshake fails the connect and starts no ping', async () => {
+  const w = world({ ack: false })
+  try {
+    const s = w.socket()
+    const connecting = outcome(s.connect())
+    await until(() => w.sockets[0]?.frames.length === 1, 'session_connect')
+    w.sockets[0].drop()
+    await tick(20)
+    assert.match(connecting.state, /^rejected/)
+    assert.equal(w.intervals.size, 0)
+  } finally { w.restore() }
+})
+
+test('a closed socket stays closed: a later connect opens nothing', async () => {
+  const w = world()
+  try {
+    const s = w.socket()
+    await s.connect()
+    await s.close()
+    const again = outcome(s.connect())
+    await tick(20)
+    assert.match(again.state, /^rejected/)
+    assert.equal(w.sockets.length, 1)
+    assert.equal(w.open(), 0)
+    assert.equal(w.intervals.size, 0)
+  } finally { w.restore() }
+})
