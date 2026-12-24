@@ -187,15 +187,17 @@ for (const [what, openings] of [['another opening', ['PROJECT ALPHA', 'PROJECT B
 // The text path, which serves chats without tools; `tools` hands one to it too.
 const textAsk = (id) => {
   return async (sessions, messages, answer, { tools, sessionKey } = {}) => {
-    const n = open.length
+    // The account keeps one socket, so count messages rather than sockets.
+    const sentSoFar = () => open.flatMap((w) => w.frames).filter((x) => x.type === 'user_message')
+    const n = sentSoFar().length
     const pending = handleChatCompletions({
       body: { model: 'smart', stream: false, messages, ...(tools ? { tools } : {}) },
       outpostMgr: { ensure: async () => ({ direct: true, outpostId: async () => '', session }) },
       sessions,
       options: { identity: id, sessionKey, log() {} },
     })
-    const f = await until(() => open.slice(n).flatMap((w) => w.frames).find((x) => x.type === 'user_message'), 'the message')
-    const ws = open.slice(n).find((w) => w.frames.includes(f))
+    const f = await until(() => sentSoFar()[n], 'the message')
+    const ws = open.find((w) => w.frames.includes(f))
     const thread_id = f.payload.thread_id
     ws.emit({ type: 'text_delta', thread_id, payload: { delta: answer } })
     ws.emit({ type: 'message_complete', thread_id, payload: {} })
