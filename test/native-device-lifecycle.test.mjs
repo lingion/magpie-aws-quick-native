@@ -298,3 +298,39 @@ test('a thread whose turn Quick ended on a call is rebound for that reason, and 
     await h.done()
   }
 })
+
+test('a clipped system prompt is logged by size, not by its words', async () => {
+  const h = harness()
+  try {
+    const system = { role: 'system', content: 'Follow the house rule. '.repeat(20_000) }
+    const pending = h.bridge.handle(body([system, user('hi')]))
+    const ws = await h.socket(0)
+    await h.primeOk(ws)
+    h.answer(ws, 'x')
+    await pending
+    assert.ok(h.logs.some((l) => l.includes('[native][frame]') && /bytes=\d+/.test(l)), 'the clip is still reported')
+    assert.ok(!h.logs.some((l) => l.includes('head=') || l.includes('QuickWay tool routing')), 'none of the prompt is in the log')
+  } finally {
+    await h.done()
+  }
+})
+
+test('the compaction notice is logged once per conversation, not on every request', async () => {
+  const h = harness()
+  try {
+    const notes = user('This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion.\n\nSummary:\nWe were fixing the login page.')
+    const messages = [notes, { role: 'assistant', content: 'understood' }, user('go on')]
+    const first = h.bridge.handle(body(messages), { sessionKey: 'compacted' })
+    const ws = await h.socket(0)
+    await h.primeOk(ws)
+    h.answer(ws, 'first answer')
+    await first
+    const second = h.bridge.handle(body([...messages, { role: 'assistant', content: 'first answer' }, user('and then')]), { sessionKey: 'compacted' })
+    await until(() => ws.users().length >= 3, 'the follow-up')
+    h.answer(ws, 'second answer')
+    await second
+    assert.equal(h.logs.filter((l) => l.includes('compacted this conversation')).length, 1)
+  } finally {
+    await h.done()
+  }
+})

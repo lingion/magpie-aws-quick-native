@@ -164,7 +164,8 @@ for (const [name, host] of [['with no list from the host', undefined], ['listed 
     assert.equal(r.status, 200, r.logs)
     assert.ok(String(r.body.id).startsWith('chatcmpl-native'), r.logs)
     assert.deepEqual(r.used, ['holder.example'])
-    assert.match(r.logs, /passing the request to account/)
+    assert.match(r.logs, /passing the request to account .*session binding "quota"/)
+    assert.equal(r.logs.split('\n').filter((l) => /session binding/.test(l)).length, 1, 'one line per hand-over')
   })
 }
 
