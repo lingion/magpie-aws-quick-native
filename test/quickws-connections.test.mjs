@@ -1,0 +1,83 @@
+// The upstream allows few open connections per account: every socket and ping
+// timer the transport opens must be accounted for.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { QuickSocket } from '../lib/quickws.mjs'
+
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, what) {
+  for (let i = 0; i < 400; i++) { if (fn()) return; await tick() }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+function frame(evt) {
+  const body = Buffer.from(JSON.stringify({ payload: Buffer.from(JSON.stringify(evt), 'utf8').toString('base64') }), 'utf8')
+  const header = (name, value) => {
+    const n = Buffer.from(name)
+    const v = Buffer.from(value)
+    return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7, v.length >> 8, v.length & 255]), v])
+  }
+  const headers = header(':event-type', 'rawOutputEvent')
+  const prelude = Buffer.alloc(12)
+  prelude.writeUInt32BE(12 + headers.length + body.length + 4, 0)
+  prelude.writeUInt32BE(headers.length, 4)
+  return Buffer.concat([prelude, headers, body, Buffer.alloc(4)])
+}
+
+// Sockets that open and acknowledge only as the test says, with every socket
+// and every live interval counted.
+function world({ open = true, ack = true } = {}) {
+  const sockets = []
+  const intervals = new Set()
+  const real = { ws: globalThis.WebSocket, set: globalThis.setInterval, clear: globalThis.clearInterval }
+  globalThis.setInterval = (fn, ms) => { const t = real.set(fn, ms); intervals.add(t); return t }
+  globalThis.clearInterval = (t) => { intervals.delete(t); real.clear(t) }
+  globalThis.WebSocket = class {
+    constructor() {
+      this.readyState = 0
+      this.frames = []
+      sockets.push(this)
+      if (open) setImmediate(() => this.open())
+    }
+    open() { if (this.readyState === 0) { this.readyState = 1; this.onopen?.() } }
+    send(data) {
+      const outer = JSON.parse(Buffer.from(data).toString('utf8'))
+      const evt = JSON.parse(Buffer.from(outer.payload.payload, 'base64').toString('utf8'))
+      this.frames.push(evt)
+      if (ack && evt.type === 'session_connect') setImmediate(() => this.ack())
+    }
+    ack() { this.onmessage?.({ data: frame({ type: 'session_established' }) }) }
+    close() { this.drop(1000) }
+    drop(code = 1006) {
+      if (this.readyState === 3) return
+      this.readyState = 3
+      this.onclose?.({ code })
+    }
+  }
+  const socket = (getSession = async () => ({ ws_host: 'ws.example', id_token: 't' })) => new QuickSocket({ getSession, outpostId: '' })
+  return {
+    sockets, intervals, socket,
+    open: () => sockets.filter((s) => s.readyState !== 3).length,
+    restore() {
+      for (const t of intervals) real.clear(t)
+      Object.assign(globalThis, { WebSocket: real.ws, setInterval: real.set, clearInterval: real.clear })
+    },
+  }
+}
+
+test('a socket the server drops takes its ping timer with it, and close leaves none', async () => {
+  const w = world()
+  try {
+    const s = w.socket()
+    for (let i = 0; i < 5; i++) {
+      await s.connect()
+      w.sockets.at(-1).drop()
+      assert.equal(w.intervals.size, 0, 'the dropped socket left its ping behind')
+    }
+    await s.connect()
+    assert.equal(w.intervals.size, 1)
+    await s.close()
+    assert.equal(w.intervals.size, 0)
+    assert.equal(w.open(), 0)
+  } finally { w.restore() }
+})
