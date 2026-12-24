@@ -98,3 +98,16 @@ test('XML or JSX the user wrote is not taken for a client block', () => {
   untouched('<UserAgent>\nMozilla\n</UserAgent>')
   untouched('<systemProperties>\n<a/>\n</systemProperties>')
 })
+
+test('a reminder in a part behind an image is lifted like any other', () => {
+  const { convo, lifted } = after([part('what is in this picture?'), image, part(REMINDER), part('answer briefly')])
+  assert.deepEqual(convo.at(-1).content, [part('what is in this picture?'), image, part('answer briefly')])
+  assert.match(lifted, /A notice from the client/)
+})
+
+test('a client block quoted in a part behind an image stays with the words of the user', () => {
+  const said = [image, part('<environment_context>\n<cwd>/w</cwd>\n</environment_context>')]
+  const { convo, lifted } = after(said)
+  assert.deepEqual(convo.at(-1).content, said)
+  assert.equal(lifted, '')
+})
