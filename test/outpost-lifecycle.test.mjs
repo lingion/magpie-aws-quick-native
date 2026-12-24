@@ -10,9 +10,16 @@ import { Outpost, createOutpostManager } from '../lib/outpost.mjs'
 const skip = process.platform === 'win32' && 'the fake agent is a script'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, what) {
+  const from = Date.now()
   for (let i = 0; i < 400; i++) { if (fn()) return; await sleep(10) }
-  throw new Error(`timed out waiting for ${what}`)
+  throw new Error(`timed out after ${Date.now() - from} ms waiting for ${what}`)
 }
+// Bun runs every test file in one process: a stub another file left on
+// globalThis.fetch would answer the health check in place of the fake agent.
+const realFetch = globalThis.Bun?.fetch ?? globalThis.fetch
+let outerFetch
+test.beforeEach(() => { outerFetch = globalThis.fetch; globalThis.fetch = realFetch })
+test.afterEach(() => { globalThis.fetch = outerFetch })
 const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 // An agent that reports unhealthy until the file `gate` exists.
@@ -40,10 +47,15 @@ test('a second request during start-up waits for the outpost to answer', { skip,
   const manager = createOutpostManager({ agentPath: agent.agentPath })
   try {
     const first = manager.ensure()
+    // a failure below stops the manager, which rejects these; unhandled, the
+    // rejection would be reported against whichever test runs next
+    first.catch(() => {})
     await until(agent.probed, 'the first health check')
     let ready = false
     const second = manager.ensure().then((o) => { ready = true; return o })
     const direct = manager.get().ensure().then(() => ready)
+    second.catch(() => {})
+    direct.catch(() => {})
     await sleep(100)
     assert.equal(ready, false, 'handed out before it was healthy')
     agent.open()
@@ -76,6 +88,32 @@ test('an outpost that never becomes healthy is stopped, and the next request sta
   } finally {
     clearInterval(probe)
     first?.kill()
+    await outpost.stop()
+    agent.remove()
+  }
+})
+
+test('an outpost that exits early says how it ended and what it last printed', { skip, timeout: 30_000 }, async () => {
+  const agent = fakeAgent()
+  writeFileSync(agent.agentPath, `#!/usr/bin/env node
+let token = ''
+process.stdin.on('data', (d) => { token += d })
+process.stdin.on('end', () => {
+  process.stderr.write('booting with ' + token.trim() + ' and ' + process.env.AWSQ_TEST_SECRET + '\\n')
+  process.stderr.write('ImportError: no module named quick\\n', () => process.exit(3))
+})
+`)
+  const outpost = new Outpost({ agentPath: agent.agentPath, instanceToken: 'tok-123', env: { AWSQ_TEST_SECRET: 'hunter2-value' } })
+  try {
+    await assert.rejects(outpost.ensure(), (e) => {
+      assert.equal(e.kind, 'spawn')
+      assert.match(e.message, /^outpost 进程提前退出/)
+      assert.match(e.message, /code=3 signal=null/)
+      assert.match(e.message, /ImportError: no module named quick/)
+      assert.doesNotMatch(e.message, /tok-123|hunter2/)
+      return true
+    })
+  } finally {
     await outpost.stop()
     agent.remove()
   }

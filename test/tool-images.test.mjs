@@ -129,13 +129,71 @@ test('a file replaced by one with an older date is not passed off as what was re
   assert.match(got.note, /changed.*read it again/i)
 })
 
-test('a result that does not say when it was read gets no file from disk', async () => {
+// The time of the read is what a later change of the file is measured against.
+// A client that sends none (Antigravity does not always) cannot be asked for
+// one: reading again gives the same result, and every picture stayed unseen.
+test('a result that gives no usable time of the read still gets its picture', async () => {
   const p = file('untimed.png')
-  for (const when of ['', 'Completed At: yesterday-ish\n', `Completed At: ${stamp(Date.now() + 86_400_000)}\n`]) {
+  const go = (ms) => { const d = new Date(ms); const n = (v, w = 2) => String(v).padStart(w, '0'); return `${d.getUTCFullYear()}-${n(d.getUTCMonth() + 1)}-${n(d.getUTCDate())} ${n(d.getUTCHours())}:${n(d.getUTCMinutes())}:${n(d.getUTCSeconds())}.123456789 +0000 UTC m=+12.5` }
+  for (const when of [
+    '',
+    'Created At: \nCompleted At: \n',
+    'Completed At: yesterday-ish\n',
+    `Completed At: ${stamp(Date.now() + 86_400_000)}\n`,
+    `Completed At: ${stamp(Date.now())}\r\n`,
+    `Completed At: ${stamp(Date.now())}  \n`,
+    `Completed At: ${go(Date.now())}\n`,
+  ]) {
     const got = await filled(p, { content: `${when}Showing binary file of type image/png` })
-    assert.equal(imagesOf(got.messages[1].content).length, 0, when)
-    assert.match(got.note, /untimed\.png is not attached/, when)
+    assert.equal(imagesOf(got.messages[1].content).length, 1, `${JSON.stringify(when)} ${got.note}`)
+    assert.equal(got.note, '', when)
   }
+})
+
+test('a time written with a space, an offset and a zone name is read as that time', async () => {
+  // Read with the zone name, "+0800 CST" is taken for a US zone, half a day off.
+  const p = file('zoned.png')
+  const local = (ms) => { const d = new Date(ms + 8 * 3600_000); const n = (v) => String(v).padStart(2, '0'); return `${d.getUTCFullYear()}-${n(d.getUTCMonth() + 1)}-${n(d.getUTCDate())} ${n(d.getUTCHours())}:${n(d.getUTCMinutes())}:${n(d.getUTCSeconds())} +0800 CST` }
+  const fresh = await filled(p, { content: `Completed At: ${local(Date.now())}\nShowing binary file of type image/png` })
+  assert.equal(imagesOf(fresh.messages[1].content).length, 1, fresh.note)
+  // The same form, from before the file was last written: that change still counts.
+  const p2 = file('zoned-changed.png')
+  const stale = await filled(p2, { content: `Completed At: ${local(Date.now() - 3600_000)}\nShowing binary file of type image/png` })
+  assert.equal(imagesOf(stale.messages[1].content).length, 0)
+  assert.match(stale.note, /changed.*read it again/i)
+})
+
+test('the log says how many were read and why the others were not, without their paths', async () => {
+  const lines = []
+  const ok = file('logged-ok.png')
+  const gone = join(dir, 'logged-gone.png')
+  const text = file('logged-text.png', Buffer.from('not a picture'))
+  const changed = file('logged-changed.png')
+  const convo = [
+    ...read('c1', ok), ...read('c2', gone), ...read('c3', text),
+    ...read('c4', changed, { at: Date.now() - 3600_000 }),
+    ...read('c5', ok, { content: 'Completed At: Thu 12/24 下午 ١٢ \u009b31m\u202e²\nShowing binary file of type image/png' }),
+  ]
+  await fillToolImages(convo, convo, { log: (l) => lines.push(l) })
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /^2 of 5 picture\(s\) the client only named read from disk/)
+  assert.match(lines[0], /not read: /)
+  assert.match(lines[0], /1 × the file is no longer there/)
+  assert.match(lines[0], /1 × its content is not a PNG, JPEG, GIF or WebP picture/)
+  assert.match(lines[0], /1 × the file may have changed since it was read/)
+  assert.match(lines[0], /1 without a usable time of the read \("Aaa 99\/99 aa 99 \?99a\?9"\)/)
+  assert.ok(!lines[0].includes(dir) && !lines[0].includes('logged-'), lines[0])
+  assert.ok(/^[ -~×]+$/.test(lines[0]), `plain printable text only: ${JSON.stringify(lines[0])}`)
+  // More than one turn takes: the oldest are left out, and the log says so in whole words.
+  lines.length = 0
+  const many = [...read('m1', ok), ...read('m2', ok), ...read('m3', ok)]
+  await fillToolImages(many, many, { max: 2, log: (l) => lines.push(l) })
+  assert.deepEqual(lines, ['2 of 3 picture(s) the client only named read from disk; not read: 1 × more pictures than one turn takes'])
+  // Nothing to say when every one was read with its time.
+  lines.length = 0
+  const fine = read('c1', ok)
+  await fillToolImages(fine, fine, { log: (l) => lines.push(l) })
+  assert.deepEqual(lines, ['1 of 1 picture(s) the client only named read from disk'])
 })
 
 test('a ".." path is refused, a symbolic link that was there before the read is followed', async () => {

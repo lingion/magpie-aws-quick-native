@@ -69,6 +69,9 @@ class FakeSocket {
 // `sessionBinding` defaults to 'any' here: these cases are about the carry
 // mechanics (how a carried conversation is written), not about when a carry is
 // allowed. The policy itself is tested in session-binding-policy.test.mjs.
+const fetchAtLoad = globalThis.fetch
+const socketAtLoad = globalThis.WebSocket
+
 function harness(identity, file, store, { sessionBinding = 'any' } = {}) {
   // Each account gets its own sockets: both bridges run in one process here,
   // and a shared list would hand the second account the first one's socket.
@@ -171,8 +174,9 @@ test('a session moved to another account carries on in a thread of its own that 
   } finally {
     await a.bridge.close().catch(() => {})
     await b?.bridge.close().catch(() => {})
-    a.restore()
+    // newest first: b saved a's stand-ins as what to put back
     b?.restore()
+    a.restore()
   }
 })
 
@@ -259,8 +263,9 @@ test('a session that bounces between two accounts keeps one thread per account, 
   } finally {
     await a.bridge.close().catch(() => {})
     await b?.bridge.close().catch(() => {})
-    a.restore()
+    // newest first: b saved a's stand-ins as what to put back
     b?.restore()
+    a.restore()
   }
 })
 
@@ -413,3 +418,10 @@ function readKeys(file) {
     return Object.keys(JSON.parse(readFileSync(file, 'utf8')).entries || {}).filter((k) => k.includes('sess:')).sort()
   } catch { return [] }
 }
+
+// Bun runs every test file in one process: a stand-in left on the globals here
+// answered the network calls of the files that ran after this one.
+test('the stand-ins for fetch and WebSocket are taken off again', () => {
+  assert.equal(globalThis.fetch, fetchAtLoad)
+  assert.equal(globalThis.WebSocket, socketAtLoad)
+})
