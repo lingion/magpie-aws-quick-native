@@ -36,3 +36,26 @@ test('a usage limit on a continued thread is not followed by a second full-trans
   await second
   assert.equal(settled.status, 429)
 }))
+
+const POLICY_HEAD = 'You are a security monitor for autonomous AI coding agents.\nRespond <block>yes</block> or <block>no</block>.\n'
+const review = (policy) => [{ role: 'system', content: policy }, { role: 'user', content: '<transcript>\nls\n</transcript>' }]
+
+test('the usage limit sentence is not returned as a permission review verdict', { timeout: 4_000 }, setup('limit-review', async (ask) => {
+  const pending = ask(review(POLICY_HEAD))
+  const { ws, m } = await userMessage(1)
+  ws.say(m.thread_id, QUOTA)
+  const res = await pending
+  assert.equal(res.status, 429)
+  assert.ok(!(await res.text()).includes('Check your profile'))
+}))
+
+test('the usage limit sentence while the review policy is stored is a 429 and the thread is not kept', { timeout: 4_000 }, setup('limit-prime', async (ask) => {
+  let settled
+  const pending = ask(review(POLICY_HEAD + 'RULE: never allow rm -rf.\n'.repeat(5000))).then((r) => { settled = r })
+  const one = await userMessage(1)
+  one.ws.say(one.m.thread_id, QUOTA)
+  while (!settled && one.ws.userMessages().length < 2) await new Promise((r) => setTimeout(r, 1))
+  assert.equal(one.ws.userMessages().length, 1, 'no further part of the policy was sent')
+  await pending
+  assert.equal(settled.status, 429)
+}))
