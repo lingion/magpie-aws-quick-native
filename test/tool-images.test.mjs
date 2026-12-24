@@ -43,7 +43,7 @@ test('prefixed tool names, other path keys, parts content and file URLs are unde
   assert.equal(imagesOf((await filled(p, { name: 'mcp_ide-tools_read_file' })).messages[1].content).length, 1)
   assert.equal(imagesOf((await filled(p, { name: 'view_file', key: 'AbsolutePath' })).messages[1].content).length, 1)
   assert.equal(imagesOf((await filled(new URL(`file://${p}`).href)).messages[1].content).length, 1)
-  assert.equal(imagesOf((await filled(p, { content: [{ type: 'text', text: 'Showing binary file of type image/png' }] })).messages[1].content).length, 1)
+  assert.equal(imagesOf((await filled(p, { content: [{ type: 'text', text: answer() }] })).messages[1].content).length, 1)
 })
 
 test('the type comes from the file, not from the line', async () => {
@@ -127,6 +127,35 @@ test('a file replaced by one with an older date is not passed off as what was re
   const got = await filled(p, { at: Date.now() - 3600_000 })
   assert.equal(imagesOf(got.messages[1].content).length, 0)
   assert.match(got.note, /changed.*read it again/i)
+})
+
+test('a result that does not say when it was read gets no file from disk', async () => {
+  const p = file('untimed.png')
+  for (const when of ['', 'Completed At: yesterday-ish\n', `Completed At: ${stamp(Date.now() + 86_400_000)}\n`]) {
+    const got = await filled(p, { content: `${when}Showing binary file of type image/png` })
+    assert.equal(imagesOf(got.messages[1].content).length, 0, when)
+    assert.match(got.note, /untimed\.png is not attached/, when)
+  }
+})
+
+test('a path that goes through a symbolic link or ".." is refused', async () => {
+  mkdirSync(join(dir, 'private'))
+  mkdirSync(join(dir, 'work'))
+  file('private/kept.png')
+  symlinkSync(join(dir, 'private'), join(dir, 'work', 'shortcut'))
+  symlinkSync(join(dir, 'private', 'kept.png'), join(dir, 'work', 'alias.png'))
+  for (const path of [
+    join(dir, 'work', 'alias.png'),
+    join(dir, 'work', 'shortcut', 'kept.png'),
+    `${dir}/work/../private/kept.png`,
+    `file://${dir}/work/%2e%2e/private/kept.png`,
+    `file://${join(dir, 'work', 'alias.png')}`,
+  ]) {
+    const got = await filled(path)
+    assert.equal(imagesOf(got.messages[1].content).length, 0, path)
+    assert.match(got.note, /not attached: .*(symbolic link|"\.\.")/, path)
+  }
+  assert.equal(imagesOf((await filled(join(dir, 'private', 'kept.png'))).messages[1].content).length, 1)
 })
 
 test('disk pictures can be switched off', async () => {
