@@ -111,3 +111,63 @@ test('a client block quoted in a part behind an image stays with the words of th
   assert.deepEqual(convo.at(-1).content, said)
   assert.equal(lifted, '')
 })
+
+// A real hook report often runs over several lines. It arrives as a user
+// message of its own beside the request.
+const REPORT = 'PreToolUse:Bash hook additional context: [current time] 2026-01-01 10:00:00\nA write landed in a linked work tree and was claimed for this session.'
+const call = { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'sh', arguments: '{}' } }] }
+const result = { role: 'tool', tool_call_id: 'c1', content: 'ok' }
+
+const liftsReport = (messages, report = REPORT) => {
+  const { convo, lifted } = liftClientContext(messages)
+  assert.deepEqual(convo, messages.filter((m) => m.content !== report && m.content?.[0]?.text !== report))
+  assert.ok(lifted.includes(report), lifted)
+}
+
+test('a multi-line hook report in front of the request is lifted whole', () => {
+  for (const content of [REPORT, [part(REPORT)]]) {
+    liftsReport([...before, { role: 'user', content }, { role: 'user', content: 'go on' }])
+  }
+})
+
+test('a multi-line hook report behind the request is lifted whole', () => {
+  for (const content of [REPORT, [part(REPORT)]]) {
+    liftsReport([...before, { role: 'user', content: 'fix the parser' }, { role: 'user', content }])
+  }
+})
+
+test('a multi-line hook report behind a tool result is lifted whole', () => {
+  liftsReport([...before, { role: 'user', content: 'run it' }, call, result, { role: 'user', content: REPORT }])
+})
+
+test('a message that does not begin with a hook line is not taken for a report', () => {
+  const said = `Why does this appear?\n${REPORT}`
+  for (const content of [said, [part('look at this'), part(REPORT)], [part(REPORT), image]]) {
+    const messages = [...before, { role: 'user', content }, { role: 'user', content: 'go on' }]
+    const { convo, lifted } = liftClientContext(messages)
+    assert.deepEqual(convo, messages)
+    assert.equal(lifted, '')
+  }
+})
+
+test('a multi-line report that is the only user-side message of its turn stays', () => {
+  untouched(REPORT)
+})
+
+test('a turn of hook reports alone is lifted out of a conversation that asks elsewhere', () => {
+  const second = 'Stop hook additional context: x\nmore of it'
+  const { convo, lifted } = liftClientContext([...before, { role: 'user', content: REPORT }, { role: 'user', content: second }])
+  assert.deepEqual(convo, before)
+  assert.ok(lifted.includes(REPORT) && lifted.includes(second))
+})
+
+test('a conversation of nothing but hook reports keeps the newest as its request', () => {
+  const second = 'Stop hook additional context: x\nmore of it'
+  const { convo } = liftClientContext([{ role: 'user', content: REPORT }, { role: 'user', content: second }])
+  assert.deepEqual(convo, [{ role: 'user', content: second }])
+})
+
+test('a compaction hand-off followed by reports alone still asks to go on', () => {
+  const r = splitCompactionHandoff([{ role: 'user', content: `${HANDOFF_LINE}\nNOTES-1` }, { role: 'user', content: REPORT }, { role: 'user', content: REPORT }, { role: 'assistant', content: 'on it' }])
+  assert.match(r.convo[0].content, /Continue the work/)
+})
