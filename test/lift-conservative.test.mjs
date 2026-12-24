@@ -36,3 +36,34 @@ test('a bare slash command stays the same once it is an older turn', () => {
   const { convo } = liftClientContext(messages)
   assert.deepEqual(convo, messages)
 })
+
+const untouched = (said) => {
+  const { convo, lifted } = after(said)
+  assert.deepEqual(convo.at(-1).content, said)
+  assert.equal(lifted, '')
+}
+
+test('a hook line quoted inside the words of the user is not taken out, nor what follows it', () => {
+  untouched('The terminal shows this line:\nPreToolUse:Bash hook additional context: blocked by policy\nWhich hook prints it, and how do I turn it off?')
+  untouched('PostToolUse:Write hook additional context: Concord: no claim.\nPlease add the missing test for parseDate now.')
+  untouched('Question: where is the hook additional context printed, and how do I turn it off?')
+})
+
+test('a message of hook reports and the model line alone is still the client’s context', () => {
+  for (const notice of [
+    'PreToolUse:Bash hook additional context: a\n\nUserPromptSubmit hook additional context: b',
+    'SessionStart:startup hook additional context: c\nYou are powered by the model aws-quick/smart.',
+    'You are powered by the model gemini-2.5-pro.',
+    'You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5-20250929. Assistant knowledge cutoff is January 2026.',
+  ]) {
+    const { convo, lifted } = liftClientContext([...before, { role: 'user', content: notice }, { role: 'user', content: 'go on' }])
+    assert.deepEqual(convo.map((m) => m.content), ['set up the project', 'Done.', 'go on'], notice)
+    assert.ok(lifted.length > 0)
+    for (const line of notice.split('\n').filter(Boolean)) assert.ok(lifted.includes(line), line)
+  }
+})
+
+test('the model line followed by words of the user is left whole, not cut at a dot', () => {
+  untouched('You are powered by the model named Sonnet 4.5. Is that true?')
+  untouched('You are powered by the model gemini-2.5-pro.\nfix the parser')
+})
