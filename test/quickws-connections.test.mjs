@@ -99,3 +99,32 @@ test('a second caller during the handshake waits for the server to acknowledge t
     await s.close()
   } finally { w.restore() }
 })
+
+test('a connect that times out closes its socket, and the next connect opens a fresh one', async () => {
+  const w = world({ open: false })
+  // fire the transport's 30 s connect timer by hand
+  const realTimeout = globalThis.setTimeout
+  let expire
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms === 30_000) { expire = fn; return realTimeout(() => {}, 0) }
+    return realTimeout(fn, ms, ...rest)
+  }
+  try {
+    const s = w.socket()
+    const failed = assert.rejects(s.connect(), { kind: 'timeout' })
+    await until(() => expire, 'the connect timer')
+    expire()
+    await failed
+    assert.equal(w.open(), 0, 'the timed out socket was left in place')
+    w.sockets[0].open() // too late: the socket is closed
+    expire = null
+    const again = s.connect()
+    await until(() => w.sockets.length === 2, 'a second socket')
+    w.sockets[1].open()
+    await again
+    assert.equal(w.open(), 1)
+    await s.close()
+    assert.equal(w.open(), 0)
+    assert.equal(w.intervals.size, 0)
+  } finally { globalThis.setTimeout = realTimeout; w.restore() }
+})
