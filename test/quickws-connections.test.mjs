@@ -81,3 +81,21 @@ test('a socket the server drops takes its ping timer with it, and close leaves n
     assert.equal(w.open(), 0)
   } finally { w.restore() }
 })
+
+test('a second caller during the handshake waits for the server to acknowledge the session', async () => {
+  const w = world({ ack: false })
+  try {
+    const s = w.socket()
+    const first = s.connect()
+    await until(() => w.sockets[0]?.frames.length === 1, 'session_connect')
+    let second = false
+    const other = s.connect().then(() => { second = true })
+    await tick(20)
+    assert.equal(second, false, 'connect() returned before the session was established')
+    w.sockets[0].ack()
+    await Promise.all([first, other])
+    assert.equal(second, true)
+    assert.equal(w.sockets.length, 1)
+    await s.close()
+  } finally { w.restore() }
+})
