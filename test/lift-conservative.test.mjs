@@ -3,7 +3,7 @@
 // the user's own words are never moved out of the turn.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { liftClientContext } from '../lib/native.mjs'
+import { liftClientContext, splitCompactionHandoff } from '../lib/native.mjs'
 
 const before = [{ role: 'user', content: 'set up the project' }, { role: 'assistant', content: 'Done.' }]
 const after = (content) => liftClientContext([...before, { role: 'user', content }])
@@ -66,4 +66,26 @@ test('a message of hook reports and the model line alone is still the client’s
 test('the model line followed by words of the user is left whole, not cut at a dot', () => {
   untouched('You are powered by the model named Sonnet 4.5. Is that true?')
   untouched('You are powered by the model gemini-2.5-pro.\nfix the parser')
+})
+
+const HANDOFF_LINE = 'This session is being continued from a previous conversation that ran out of context.'
+
+test('a message that quotes the compaction sentence on its own line is not a hand-off', () => {
+  for (const said of [
+    `After compaction the first message reads:\n${HANDOFF_LINE} The summary below covers it.\nWhy does it forget my rules?`,
+    `My session starts with:\n${HANDOFF_LINE}\nWhy?`,
+  ]) {
+    for (const content of [said, [part(said)]]) {
+      assert.equal(splitCompactionHandoff([...before, { role: 'user', content }]), null, said)
+    }
+  }
+})
+
+test('a hand-off behind the client’s own blocks is still recognised', () => {
+  const env = '<environment_context>\n<cwd>/w</cwd>\n</environment_context>'
+  for (const front of ['', `${REMINDER}\n\n`, `${REMINDER}\n${env}\n`]) {
+    const r = splitCompactionHandoff([{ role: 'user', content: `${front}${HANDOFF_LINE}\nNOTES-1` }])
+    assert.equal(r?.context, 'NOTES-1', front)
+    assert.ok(!front || r.convo[0].content.includes('A notice from the client'), 'the blocks in front are kept for lifting')
+  }
 })
