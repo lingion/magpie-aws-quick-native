@@ -154,20 +154,41 @@ test('a multi-line report that is the only user-side message of its turn stays',
   untouched(REPORT)
 })
 
-test('a turn of hook reports alone is lifted out of a conversation that asks elsewhere', () => {
-  const second = 'Stop hook additional context: x\nmore of it'
-  const { convo, lifted } = liftClientContext([...before, { role: 'user', content: REPORT }, { role: 'user', content: second }])
-  assert.deepEqual(convo, before)
-  assert.ok(lifted.includes(REPORT) && lifted.includes(second))
+const SECOND = 'Stop hook additional context: x\nmore of it'
+const QUOTED = 'PostToolUse:Write hook additional context: Concord: no claim.\nPlease add the missing test for parseDate now.'
+const users = (...contents) => contents.map((content) => ({ role: 'user', content }))
+
+test('a quoted hook line with a question stays when only a one-line notice stands beside it', () => {
+  const notice = 'UserPromptSubmit hook additional context: x'
+  const { convo, lifted } = liftClientContext([...before, ...users(notice, QUOTED)])
+  assert.deepEqual(convo, [...before, ...users(QUOTED)])
+  assert.equal(lifted, notice)
 })
 
-test('a conversation of nothing but hook reports keeps the newest as its request', () => {
-  const second = 'Stop hook additional context: x\nmore of it'
-  const { convo } = liftClientContext([{ role: 'user', content: REPORT }, { role: 'user', content: second }])
-  assert.deepEqual(convo, [{ role: 'user', content: second }])
+test('messages that all could be a report or a notice are not lifted on each other’s account', () => {
+  for (const group of [users(REPORT, QUOTED), users(REPORT, SECOND)]) {
+    const messages = [...before, ...group]
+    const { convo, lifted } = liftClientContext(messages)
+    assert.deepEqual(convo, messages)
+    assert.equal(lifted, '')
+  }
 })
 
-test('a compaction hand-off followed by reports alone still asks to go on', () => {
-  const r = splitCompactionHandoff([{ role: 'user', content: `${HANDOFF_LINE}\nNOTES-1` }, { role: 'user', content: REPORT }, { role: 'user', content: REPORT }, { role: 'assistant', content: 'on it' }])
-  assert.match(r.convo[0].content, /Continue the work/)
+test('a reminder-only message is no companion for a quoted hook line', () => {
+  const { convo } = liftClientContext([...before, ...users(REMINDER, QUOTED)])
+  assert.deepEqual(convo, [...before, ...users(QUOTED)])
+})
+
+test('a conversation of nothing but multi-line reports stays as written', () => {
+  const messages = users(REPORT, SECOND)
+  assert.deepEqual(liftClientContext(messages).convo, messages)
+})
+
+test('behind a compaction hand-off, reports stay the request unless a real one stands beside them', () => {
+  const handoff = `${HANDOFF_LINE}\nNOTES-1`
+  const alone = splitCompactionHandoff(users(handoff, REPORT, SECOND))
+  assert.deepEqual(alone.convo, users(REPORT, SECOND))
+  assert.deepEqual(liftClientContext(alone.convo).convo, users(REPORT, SECOND))
+  const asked = splitCompactionHandoff(users(handoff, REPORT, 'go on'))
+  assert.deepEqual(liftClientContext(asked.convo).convo, users('go on'))
 })
