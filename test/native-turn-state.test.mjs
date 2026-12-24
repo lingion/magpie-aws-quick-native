@@ -150,3 +150,64 @@ test('a request cancelled while its thread is being reconnected sends nothing', 
     await h.done()
   }
 })
+
+// Resolves to the response, or to 'still waiting' after a generous window.
+const within = (p, ms) => Promise.race([p, new Promise((r) => { setTimeout(() => r('still waiting'), ms) })])
+
+test('a request cancelled while it waits for a busy thread answers at once', async () => {
+  const h = harness()
+  try {
+    const { history } = await h.firstTurn()
+    const a = h.req([...history, user('second request')])
+    const am = await h.nth(3)
+    h.ev(am, 'thinking_delta', { delta: 'working' })
+    const ac = new AbortController()
+    const b = h.req([...history, user('second request')], { signal: ac.signal })
+    await until(() => h.logs.some((l) => l.includes('is busy; waiting')), 'the busy wait')
+    ac.abort()
+    const res = await within(b, 3000)
+    h.answer(am, 'second answer')
+    await a
+    assert.equal(res.status, 499)
+    assert.equal(h.sent.length, 3)
+  } finally {
+    await h.done()
+  }
+})
+
+test('the wait for a busy thread lasts as long as busyWaitMs says', async () => {
+  const h = harness({ busyWaitMs: 300 })
+  try {
+    const { history } = await h.firstTurn()
+    h.req([...history, user('second request')]).catch(() => {})
+    const am = await h.nth(3)
+    h.ev(am, 'thinking_delta', { delta: 'working' })
+    h.req([...history, user('a newer question')]).catch(() => {})
+    await until(() => am.ws.of('stop_generation').length, 'the old turn to be stopped')
+  } finally {
+    await h.done()
+  }
+})
+
+test('a request cancelled while it waits for a free connection answers at once', async () => {
+  let registrations = 0
+  const h = harness({
+    fetchImpl: async (url, init) => {
+      if (!String(init?.body ?? '').includes('"eventType":"putOutpost"')) return { status: 200 }
+      registrations++
+      throw new Error('Too many active connections. Maximum allowed: 5')
+    },
+  })
+  try {
+    const ac = new AbortController()
+    const p = h.req([user('only request')], { signal: ac.signal })
+    await until(() => h.logs.some((l) => l.includes('before trying native setup again')), 'the capacity wait')
+    ac.abort()
+    const res = await within(p, 600)
+    assert.notEqual(res, 'still waiting')
+    assert.equal(res.status, 499)
+    assert.equal(registrations, 1)
+  } finally {
+    await h.done()
+  }
+})
