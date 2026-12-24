@@ -48,3 +48,10 @@ test('the turn carries the directory after the user request', () => {
 
   assert.ok(text.indexOf('/private/tmp/aws-quick-real-test/claude') > text.indexOf('README.md'))
 })
+
+test('a working directory with a space in it is kept whole', () => {
+  for (const dir of ['/Users/dev/My Project', 'C:\\Users\\Jane Doe\\app', '~/code/two words']) {
+    assert.equal(workingDirOf('', `# Environment\n - Primary working directory: ${dir}\n - Platform: darwin`), dir)
+  }
+  assert.equal(workingDirOf('', 'Primary working directory: the repository root'), '')
+})
