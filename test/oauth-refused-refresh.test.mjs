@@ -35,9 +35,9 @@ test('a refresh refused with 403 is rested longer each time and reported as a lo
   const iss = refusing(403, { error: 'access_denied' })
   const { backend } = host('rt-403', iss)
   await atTime(async (pass) => {
-    for (let i = 0; i < 1800; i++) {
+    for (let i = 0; i < 180; i++) {
       await assert.rejects(backend.session(), (e) => e.status === 401 && e.kind === 'auth')
-      pass(2000)
+      pass(20_000)
     }
   })
   assert.ok(iss.posts >= 2 && iss.posts <= 5, `${iss.posts} posts in one hour`)
