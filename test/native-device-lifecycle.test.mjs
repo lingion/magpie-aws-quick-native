@@ -150,3 +150,24 @@ test('at the settle deadline the next question waits for the stopped turn to end
     await h.done()
   }
 })
+
+test('a request cancelled while queued for setup registers and primes nothing', async () => {
+  const h = harness()
+  try {
+    const a = h.bridge.handle(body([user('A')]), { sessionKey: 'a' })
+    const wa = await h.socket(0)
+    await until(() => wa.users().length, 'priming of the first request')
+    const cancel = new AbortController()
+    const b = h.bridge.handle(body([user('B')]), { sessionKey: 'b', signal: cancel.signal })
+    await sleep(20)
+    cancel.abort()
+    await h.primeOk(wa)
+    h.answer(wa, 'x')
+    await a
+    assert.equal((await b).status, 499)
+    assert.equal(h.of('putOutpost').length, 1, 'only the first request registered a device')
+    assert.equal(h.sockets.length, 1, 'the cancelled request opened no socket')
+  } finally {
+    await h.done()
+  }
+})
