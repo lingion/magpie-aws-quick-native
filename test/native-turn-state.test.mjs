@@ -371,3 +371,55 @@ test('a resend whose partial answer then stops for good fails instead of asking 
     await h.done()
   }
 })
+
+// Results plus a new question: the new question waits for the turn the results
+// settle. Returns that request while it waits.
+async function resultsThenQuestion(h, signal) {
+  const first = h.req([user('first request')])
+  await h.primed(1)
+  const x = await h.nth(2)
+  h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wireName(), arguments: {} })
+  const reply = (await (await first).json()).choices[0].message
+  const messages = [user('first request'), reply, { role: 'tool', tool_call_id: 'c1', content: 'file text' }, user('next question')]
+  const waiting = h.req(messages, { signal })
+  await until(() => x.ws.of('tool_result').length, 'the tool result')
+  return { x, messages, waiting }
+}
+
+test('a request cancelled after the old turn was stopped leaves nothing for the next one to wait on', async () => {
+  const h = harness({ busyWaitMs: 300 })
+  try {
+    const ac = new AbortController()
+    const { x, messages, waiting } = await resultsThenQuestion(h, ac.signal)
+    await until(() => x.ws.of('stop_generation').length, 'the old turn to be stopped')
+    ac.abort()
+    assert.equal((await waiting).status, 499)
+    const next = h.req(messages)
+    const y = await h.nth(3)
+    assert.equal(y.ws.of('stop_generation').length, 1, 'nothing was left to stop')
+    assert.ok(!h.logs.some((l) => l.includes('still generating')))
+    h.answer(y, 'next answer')
+    assert.equal(await content(await next), 'next answer')
+  } finally {
+    await h.done()
+  }
+})
+
+test('a request cancelled while the old turn is still running makes the next one wait for it', async () => {
+  const h = harness()
+  try {
+    const ac = new AbortController()
+    const { x, messages, waiting } = await resultsThenQuestion(h, ac.signal)
+    ac.abort()
+    assert.equal((await waiting).status, 499)
+    const next = h.req(messages)
+    await until(() => h.logs.some((l) => l.includes('still generating')), 'the settle')
+    assert.equal(h.sent.length, 2)
+    h.end(x)
+    const y = await h.nth(3)
+    h.answer(y, 'next answer')
+    assert.equal(await content(await next), 'next answer')
+  } finally {
+    await h.done()
+  }
+})
