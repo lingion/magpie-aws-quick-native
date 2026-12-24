@@ -76,8 +76,11 @@ function harness(extra = {}) {
   const end = (x) => ev(x, 'message_complete')
   const answer = (x, delta) => { say(x, delta); end(x) }
   const primed = async (n) => { const x = await nth(n); ev(x, 'thinking_delta', { delta: 'calling load_skill' }); end(x) }
+  // Every request is cancelled at the end: one still listening would hold the
+  // process open for the five minutes of its idle limit.
+  const over = new AbortController()
   const req = (messages, { tools = [tool('Read')], signal, stream = false, key = 'sess-1' } = {}) =>
-    bridge.handle({ model: 'smart', stream, tools, messages }, { sessionKey: key, signal })
+    bridge.handle({ model: 'smart', stream, tools, messages }, { sessionKey: key, signal: signal ? AbortSignal.any([signal, over.signal]) : over.signal })
   // A thread with one finished turn, and the history that goes with it.
   const firstTurn = async () => {
     const p = req([user('first request')])
@@ -88,6 +91,8 @@ function harness(extra = {}) {
     return { history: [user('first request'), reply], tid: x.m.thread_id }
   }
   const done = async () => {
+    over.abort()
+    await sleep(10)
     await bridge.close().catch(() => {})
     clearInterval(keep)
     globalThis.fetch = realFetch
