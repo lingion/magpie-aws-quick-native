@@ -40,7 +40,15 @@ function harness(extra = {}) {
   const sent = []
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
-  globalThis.fetch = async () => ({ status: 200 })
+  let wire = ''
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init?.body ?? '{}')
+    if (body.eventType === 'putOutpost') {
+      const o = body.eventBody.putOutpost
+      wire = `${o.name.replace(' ', '_')}_${o.capabilities[0].tools[0].name}`
+    }
+    return { status: 200 }
+  }
   globalThis.WebSocket = class {
     constructor() { this.readyState = 1; this.frames = []; sockets.push(this); setImmediate(() => this.onopen?.()) }
     send(data) {
@@ -85,7 +93,7 @@ function harness(extra = {}) {
     globalThis.fetch = realFetch
     globalThis.WebSocket = realSocket
   }
-  return { bridge, sockets, logs, sent, nth, ev, say, end, answer, primed, req, firstTurn, done }
+  return { bridge, sockets, logs, sent, wireName: () => wire, nth, ev, say, end, answer, primed, req, firstTurn, done }
 }
 
 const content = async (res) => (await res.json()).choices?.[0]?.message?.content
@@ -274,6 +282,92 @@ test('the next question goes out only once the stopped turn has ended, and its t
     h.answer(x, 'newer answer')
     assert.equal(await content(await within(b, 3000)), 'newer answer')
   } finally {
+    await h.done()
+  }
+})
+
+// A resend of a request whose results the thread already has listens to that
+// thread, and asks the last question again only if nothing comes for 20 s. The
+// test runs that window in 200 ms by moving the clock when its timer fires.
+function shortResendWindow({ ordinaryToo = false } = {}) {
+  const realNow = Date.now
+  const realTimeout = globalThis.setTimeout
+  let skew = 0
+  let windows = 0
+  Date.now = () => realNow() + skew
+  const short = (ms) => (ms > 19_900 && ms <= 20_000) || (ordinaryToo && ms > 299_900 && ms <= 300_000)
+  globalThis.setTimeout = (fn, ms, ...rest) => (short(ms)
+    ? (windows++, realTimeout(() => { skew += ms; fn() }, 200, ...rest))
+    : realTimeout(fn, ms, ...rest))
+  return { seen: () => windows, restore: () => { Date.now = realNow; globalThis.setTimeout = realTimeout } }
+}
+
+// A turn whose tool call the client answers, and the same request sent again
+// while the first one is still running. Returns the resend, now listening.
+async function resentResults(h, windows) {
+  const first = h.req([user('first request')])
+  await h.primed(1)
+  const x = await h.nth(2)
+  h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wireName(), arguments: {} })
+  const reply = (await (await first).json()).choices[0].message
+  const messages = [user('first request'), reply, { role: 'tool', tool_call_id: 'c1', content: 'file text' }]
+  const a = h.req(messages)
+  await until(() => x.ws.of('tool_result').length, 'the tool result')
+  const window = shortResendWindow(windows)
+  const b = h.req(messages)
+  await until(() => h.logs.some((l) => l.includes('is busy; waiting')), 'the busy wait')
+  h.answer(x, 'the answer')
+  await a
+  await until(() => h.logs.some((l) => l.includes('resent history on thread')), 'the resend')
+  await until(() => window.seen(), 'the resend window')
+  return { x, b, window }
+}
+
+test('a resend that already received part of the answer is not asked again', async () => {
+  const h = harness()
+  let window
+  try {
+    const r = await resentResults(h)
+    window = r.window
+    h.say(r.x, 'part one, ')
+    await sleep(600)
+    assert.equal(h.sent.length, 2, 'the question was not sent a second time')
+    h.answer(r.x, 'part two')
+    assert.equal(await content(await within(r.b, 3000)), 'part one, part two')
+  } finally {
+    window?.restore()
+    await h.done()
+  }
+})
+
+test('a resend that hears nothing at all asks the last question again', async () => {
+  const h = harness()
+  let window
+  try {
+    const r = await resentResults(h)
+    window = r.window
+    const again = await h.nth(3)
+    h.answer(again, 'answered again')
+    assert.equal(await content(await within(r.b, 3000)), 'answered again')
+  } finally {
+    window?.restore()
+    await h.done()
+  }
+})
+
+test('a resend whose partial answer then stops for good fails instead of asking again', async () => {
+  const h = harness()
+  let window
+  try {
+    const r = await resentResults(h, { ordinaryToo: true })
+    window = r.window
+    h.say(r.x, 'part one, ')
+    const res = await within(r.b, 3000)
+    assert.notEqual(res, 'still waiting')
+    assert.equal(h.sent.length, 2)
+    assert.ok(res.status >= 400)
+  } finally {
+    window?.restore()
     await h.done()
   }
 })
