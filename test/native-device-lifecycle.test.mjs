@@ -193,3 +193,31 @@ for (const [how, lose] of [
     }
   })
 }
+
+test('a usage limit reported while a probe clears the window still answers the request', async () => {
+  let t = 1_000_000
+  let release
+  let probes = 0
+  const h = harness({ now: () => t, quotaProbe: async () => (++probes === 1 ? { error: 'x' } : new Promise((r) => { release = r })) })
+  try {
+    const b = h.bridge.handle(body([user('B')]), { sessionKey: 'b' })
+    b.catch(() => {})
+    const wb = await h.socket(0)
+    await h.primeOk(wb)
+    const a = h.bridge.handle(body([user('A')]), { sessionKey: 'a' })
+    const wa = await h.socket(1)
+    await h.primeOk(wa)
+    wa.ev('error', { error_type: 'usage_limit' })
+    await a
+    t += 4 * 60_000
+    const c = h.bridge.handle(body([user('C')]))
+    c.catch(() => {})
+    await until(() => release, 'the second probe')
+    wb.ev('error', { error_type: 'usage_limit' })
+    await sleep(50)
+    release({ session: { percent: 1, used: 1, limit: 100 }, monthly: { percent: 1, used: 1, limit: 100 } })
+    assert.equal((await b).status, 429)
+  } finally {
+    await h.done()
+  }
+})
