@@ -31,3 +31,26 @@ for (const event of ['turn_aborted', 'stream_ended']) {
     assert.doesNotMatch(streamed, /"finish_reason":"stop"/)
   })
 }
+
+async function cutWithNothing(identity, event, stream) {
+  const restore = installFakes(async () => new Response('{}', { status: 200 }))
+  try {
+    const body = { model: 'smart', stream, messages: [{ role: 'user', content: 'hello' }] }
+    const pending = handleChatCompletions({ body, outpostMgr: { ensure: async () => fakeOutpost() }, options: { identity } })
+    const { ws, m } = await userMessage(1)
+    ws.emit({ type: event, thread_id: m.thread_id, payload: {} })
+    const res = await pending
+    return { status: res.status, body: await res.text() }
+  } finally {
+    restore()
+  }
+}
+
+for (const event of ['turn_aborted', 'stream_ended']) {
+  for (const stream of [false, true]) {
+    test(`a ${stream ? 'streamed' : 'whole'} request whose turn is ended by ${event} with nothing in it is answered 502`, async () => {
+      const res = await cutWithNothing(`cut-empty-${event}-${stream}`, event, stream)
+      assert.equal(res.status, 502, res.body)
+    })
+  }
+}
