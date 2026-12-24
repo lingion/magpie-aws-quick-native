@@ -10,9 +10,16 @@ import { Outpost, createOutpostManager } from '../lib/outpost.mjs'
 const skip = process.platform === 'win32' && 'the fake agent is a script'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, what) {
+  const from = Date.now()
   for (let i = 0; i < 400; i++) { if (fn()) return; await sleep(10) }
-  throw new Error(`timed out waiting for ${what}`)
+  throw new Error(`timed out after ${Date.now() - from} ms waiting for ${what}`)
 }
+// Bun runs every test file in one process: a stub another file left on
+// globalThis.fetch would answer the health check in place of the fake agent.
+const realFetch = globalThis.Bun?.fetch ?? globalThis.fetch
+let outerFetch
+test.beforeEach(() => { outerFetch = globalThis.fetch; globalThis.fetch = realFetch })
+test.afterEach(() => { globalThis.fetch = outerFetch })
 const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 // An agent that reports unhealthy until the file `gate` exists.
@@ -40,10 +47,15 @@ test('a second request during start-up waits for the outpost to answer', { skip,
   const manager = createOutpostManager({ agentPath: agent.agentPath })
   try {
     const first = manager.ensure()
+    // a failure below stops the manager, which rejects these; unhandled, the
+    // rejection would be reported against whichever test runs next
+    first.catch(() => {})
     await until(agent.probed, 'the first health check')
     let ready = false
     const second = manager.ensure().then((o) => { ready = true; return o })
     const direct = manager.get().ensure().then(() => ready)
+    second.catch(() => {})
+    direct.catch(() => {})
     await sleep(100)
     assert.equal(ready, false, 'handed out before it was healthy')
     agent.open()
