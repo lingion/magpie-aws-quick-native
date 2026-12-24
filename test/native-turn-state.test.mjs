@@ -119,3 +119,34 @@ test('a new conversation whose message went out and then failed is not sent agai
     await h.done()
   }
 })
+
+test('a request cancelled while its thread is being primed again sends nothing more', async () => {
+  const h = harness()
+  try {
+    const { history } = await h.firstTurn()
+    const ac = new AbortController()
+    const p = h.req([...history, user('second request')], { tools: [tool('Read'), tool('Write')], signal: ac.signal })
+    const priming = await h.nth(3)
+    h.ev(priming, 'thinking_delta', { delta: 'loading' })
+    ac.abort()
+    assert.equal((await p).status, 499)
+    assert.equal(h.sent.length, 3, 'only the priming turn went out')
+  } finally {
+    await h.done()
+  }
+})
+
+test('a request cancelled while its thread is being reconnected sends nothing', async () => {
+  let cancel = null
+  const h = harness({ getUser: async () => { cancel?.abort(); return {} } })
+  try {
+    const { history } = await h.firstTurn()
+    await h.bridge.close()
+    cancel = new AbortController()
+    const res = await h.req([...history, user('second request')], { signal: cancel.signal })
+    assert.equal(res.status, 499)
+    assert.equal(h.sent.length, 2)
+  } finally {
+    await h.done()
+  }
+})
