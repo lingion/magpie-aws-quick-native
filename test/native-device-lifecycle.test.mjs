@@ -221,3 +221,29 @@ test('a usage limit reported while a probe clears the window still answers the r
     await h.done()
   }
 })
+
+test('an abandoned tool call is looked at again when it expires, not a full idle period later', async () => {
+  const h = harness()
+  const realTimeout = globalThis.setTimeout
+  try {
+    const first = h.bridge.handle(body([user('read it')]))
+    const ws = await h.socket(0)
+    await h.primeOk(ws)
+    const wire = h.of('putOutpost')[0].capabilities[0].tools[0].name
+    ws.ev('tool_call', { tool_call_id: 'c1', tool_name: wire, arguments: {} })
+    await first
+    const [d] = [...h.bridge._internals.devices.values()]
+    for (const v of d.pending.values()) v.at -= 15 * 60_000
+    const delays = []
+    globalThis.setTimeout = (fn, ms, ...rest) => { delays.push(ms); return realTimeout(fn, ms, ...rest) }
+    await h.bridge._internals.idleClose(d)
+    globalThis.setTimeout = realTimeout
+    assert.equal(h.bridge.deviceCount, 1, 'the call is not expired yet')
+    // Twenty minutes is the limit and fifteen have passed.
+    const next = Math.max(...delays)
+    assert.ok(next > 4 * 60_000 && next <= 6 * 60_000, `looked at again after ${next} ms`)
+  } finally {
+    globalThis.setTimeout = realTimeout
+    await h.done()
+  }
+})
