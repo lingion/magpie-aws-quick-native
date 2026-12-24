@@ -93,6 +93,32 @@ test('an outpost that never becomes healthy is stopped, and the next request sta
   }
 })
 
+test('an outpost that exits early says how it ended and what it last printed', { skip, timeout: 30_000 }, async () => {
+  const agent = fakeAgent()
+  writeFileSync(agent.agentPath, `#!/usr/bin/env node
+let token = ''
+process.stdin.on('data', (d) => { token += d })
+process.stdin.on('end', () => {
+  process.stderr.write('booting with ' + token.trim() + ' and ' + process.env.AWSQ_TEST_SECRET + '\\n')
+  process.stderr.write('ImportError: no module named quick\\n', () => process.exit(3))
+})
+`)
+  const outpost = new Outpost({ agentPath: agent.agentPath, instanceToken: 'tok-123', env: { AWSQ_TEST_SECRET: 'hunter2-value' } })
+  try {
+    await assert.rejects(outpost.ensure(), (e) => {
+      assert.equal(e.kind, 'spawn')
+      assert.match(e.message, /^outpost 进程提前退出/)
+      assert.match(e.message, /code=3 signal=null/)
+      assert.match(e.message, /ImportError: no module named quick/)
+      assert.doesNotMatch(e.message, /tok-123|hunter2/)
+      return true
+    })
+  } finally {
+    await outpost.stop()
+    agent.remove()
+  }
+})
+
 // A plugin host unloads a plugin by ending its process, with no hook.
 test('the outpost is ended with the process that started it', { skip, timeout: 4_500 }, async () => {
   const agent = fakeAgent()
