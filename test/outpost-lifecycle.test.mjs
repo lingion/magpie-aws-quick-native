@@ -80,3 +80,24 @@ test('an outpost that never becomes healthy is stopped, and the next request sta
     agent.remove()
   }
 })
+
+// A plugin host unloads a plugin by ending its process, with no hook.
+test('the outpost is ended with the process that started it', { skip, timeout: 4_500 }, async () => {
+  const agent = fakeAgent()
+  agent.open()
+  const outpost = new Outpost({ agentPath: agent.agentPath })
+  try {
+    const before = process.listeners('exit')
+    await outpost.ensure()
+    const { pid } = outpost.child
+    const added = process.listeners('exit').filter((f) => !before.includes(f))
+    assert.equal(added.length, 1)
+    added[0]() // what process.exit() runs
+    await until(() => !alive(pid), 'the child to exit')
+    await until(() => !outpost.child, 'the exit event')
+    assert.ok(!process.listeners('exit').includes(added[0]), 'the handler was left behind')
+  } finally {
+    await outpost.stop()
+    agent.remove()
+  }
+})
