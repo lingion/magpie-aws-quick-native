@@ -275,6 +275,21 @@ test('a long part of very short lines is paged without slowing down with its len
 
 // Whatever the text is made of, the frame fits, the numbered parts are the
 // text, and every part a note names can be read back whole.
+test('one answer of a read is small enough for the model to be shown all of it', () => {
+  const cjk = `# 规则\n${'每次提交之前都要先在项目根目录运行一次完整的构建。\n'.repeat(1500)}`
+  for (const system of [LONG, cjk]) {
+    const parts = instructionParts(system)
+    parts.forEach((part, i) => {
+      for (let page = 1; ; page++) {
+        const a = recallAnswer(system, '', { part: i + 1, page })
+        assert.equal(a.isError, false)
+        assert.ok(Buffer.byteLength(a.text) < 19_000, `part ${i + 1} page ${page} is ${Buffer.byteLength(a.text)} bytes`)
+        if (!a.text.includes(`[Part ${i + 1} continues`)) break
+      }
+    })
+  }
+})
+
 test('texts of any make-up fit the frame and read back whole', (t) => {
   let seed = 20261225
   const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
