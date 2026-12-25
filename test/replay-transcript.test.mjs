@@ -203,7 +203,11 @@ test('the routing text tells the model that the client app narrates its own work
   const text = routingText({ outpostId: 'oid-1', deviceName: 'QuickWay Client 1' }, [tool('Read')])
   assert.match(text, /agent application|agent app/i, 'the client is named as an agent application')
   assert.match(text, /narration .*(written by that application|belongs? to the client)|written by that application/i, 'the narration is attributed to the client')
-  assert.match(text, /never call it fabricated|not fabricated|never a fabrication/i, 'the narration is ruled out as fabrication')
+  // Said as a fact about the record. An order never to call it fabricated
+  // stood here once, and the model took the order itself for an injection
+  // (see client-note-wording.test.mjs).
+  assert.match(text, /their absence from this device's tool list says nothing about the record being real/i, 'tools the device lacks are no sign against the record')
+  assert.doesNotMatch(text, /fabricat/i)
   assert.match(text, /continue from it|work already done/i, 'the model is told to continue from it')
   assert.match(text, /never (restate|repeat)|do not re-ask/i, 'the model must not restate it')
 })
