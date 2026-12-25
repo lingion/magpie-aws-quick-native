@@ -88,14 +88,18 @@ function harness() {
     log: (l) => logs.push(l),
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
-  // The priming turn loads the skill; the request turn then arrives.
+  // The priming turn loads the skill; the request turn then arrives. Called
+  // on a socket that has just opened, so the priming turn is that socket's
+  // first message whether or not it is already there when the test first
+  // looks. Counting from what has arrived so far would, when the bridge got
+  // there first, wait for a second message that only comes after the reply
+  // sent below.
   const primeAndWait = async (ws) => {
-    const n = ws.userMessages().length + 1
-    await until(() => ws.userMessages().length >= n, 'the priming turn')
-    const tid = ws.userMessages()[n - 1].thread_id
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
     ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
-    await until(() => ws.userMessages().length >= n + 1, 'the request turn')
+    await until(() => ws.userMessages().length >= 2, 'the request turn')
     return tid
   }
   return { bridge, logs, restore, primeAndWait }
