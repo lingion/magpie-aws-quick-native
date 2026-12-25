@@ -335,11 +335,11 @@ export const AwsQuickNativePlugin = async (input, options) => {
     signal,
     log: typeof opts.log === 'function' ? (l) => opts.log(l) : (l) => console.error(l),
   })
-  auth.importFrom = 'Amazon Quick 凭证 JSON（可多选；camelCase 导出（单个或数组）或 oauth-sessions.json）'
+  auth.importFrom = 'Amazon Quick 凭证 JSON（可多选；camelCase 导出、oauth: 开头的 apiKey 行（单个或数组）或 oauth-sessions.json）'
   auth.importFroms = {
-    zh: 'Amazon Quick 凭证 JSON（可多选；camelCase 导出（单个或数组）或 oauth-sessions.json）',
-    'zh-TW': 'Amazon Quick 憑證 JSON（可多選；camelCase 匯出（單個或陣列）或 oauth-sessions.json）',
-    en: 'Amazon Quick credential JSON files (multi-select; camelCase export, single or array, or oauth-sessions.json)',
+    zh: 'Amazon Quick 凭证 JSON（可多选；camelCase 导出、oauth: 开头的 apiKey 行（单个或数组）或 oauth-sessions.json）',
+    'zh-TW': 'Amazon Quick 憑證 JSON（可多選；camelCase 匯出、oauth: 開頭的 apiKey 列（單個或陣列）或 oauth-sessions.json）',
+    en: 'Amazon Quick credential JSON files (multi-select; camelCase export, rows whose apiKey starts with "oauth:" (single or array), or oauth-sessions.json)',
   }
   return hooks
 }
