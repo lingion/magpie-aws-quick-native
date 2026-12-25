@@ -156,7 +156,8 @@ test('a thread whose tool set changed while it waits for a result keeps its devi
     assert.deepEqual(h.unregistered(), [], 'nothing was unregistered')
     assert.equal(h.registered().length, 2, 'the device was re-registered once with the new list')
     assert.deepEqual(h.registered()[1].id, h.registered()[0].id, 'the same outpost id, upserted in place')
-    assert.equal(h.registered()[1].tools.length, 2, 'the new list replaced the old one')
+    // Two client tools, and the tool the plugin answers itself (instruction-sections).
+    assert.equal(h.registered()[1].tools.length, 3, 'the new list replaced the old one')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
@@ -250,8 +251,9 @@ test('an idle thread keeps itself when the tool set changes: the device is re-re
     assert.deepEqual(h.unregistered(), [], 'nothing was unregistered')
     assert.equal(h.registered().length, 2, 'the device was re-registered once with the new list')
     assert.deepEqual(h.registered()[1].id, h.registered()[0].id, 'the same outpost id, upserted in place')
-    assert.equal(h.registered()[1].tools.length, 2, 'the new list replaced the old one')
-    assert.ok(h.logs.some((l) => l.includes('re-registered 2 tool(s)')), 'the re-registration is logged')
+    // Two client tools, and the tool the plugin answers itself (instruction-sections).
+    assert.equal(h.registered()[1].tools.length, 3, 'the new list replaced the old one')
+    assert.ok(h.logs.some((l) => l.includes('re-registered 3 tool(s)')), 'the re-registration is logged')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
