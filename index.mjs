@@ -27,7 +27,7 @@ import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerp
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
-import { withAsk } from './lib/ask.mjs'
+import { withAsk, createAskMemo } from './lib/ask.mjs'
 import { createAdvancedGate } from './lib/advanced-gate.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 
@@ -290,6 +290,14 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
   }
 }
 
+// One record per store folder, however many accounts load from it.
+const askMemos = new Map()
+function askMemoIn(dir, log) {
+  const file = path.join(dir, 'ask-memo.json')
+  if (!askMemos.has(file)) askMemos.set(file, createAskMemo({ file, log }))
+  return askMemos.get(file)
+}
+
 export const AwsQuickNativePlugin = async (input, options) => {
   const opts = { hostDirectory: input?.directory, ...(options && typeof options === 'object' ? options : {}) }
   const hooks = await AwsQuickAuthPlugin(input, opts)
@@ -301,7 +309,10 @@ export const AwsQuickNativePlugin = async (input, options) => {
     if (typeof upstream?.fetch !== 'function') return upstream
     // A choice the model writes as Quick's own card becomes the client's
     // question dialog on every path (see lib/ask.mjs).
-    const asking = (f) => withAsk(f, { log: typeof opts.log === 'function' ? opts.log : (l) => console.error(l) })
+    // What each dialog stood for is kept beside the thread records, so the next
+    // request still matches its thread after the host restarts.
+    const askLog = typeof opts.log === 'function' ? opts.log : (l) => console.error(l)
+    const asking = (f) => withAsk(f, { memo: askMemoIn(opts.sessionDir || defaultStoreDir(), askLog), log: askLog })
     const made = { ...upstream, fetch: asking(upstream.fetch) }
     const key = String(opts.identityKey || (await getAuth().catch(() => null))?.key || 'aws-quick')
     // The bridge needs the direct (browser-login) backend. Upstream's loader
