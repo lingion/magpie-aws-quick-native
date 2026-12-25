@@ -98,11 +98,14 @@ Amazon Quick chat service (direct OAuth session)
   context block is lifted by its tag name, whatever language the user writes
   in.
 - Lifts a reminder block off the request message too. Claude Code opens every
-  turn with a fresh reminder (hook output, task notices, the instruction file
-  again) and puts the user's words after it; a reminder left in the request
-  became the text of the turn and the model answered the reminder instead of
-  the question. A reminder that sits after the user's own words is lifted as a
-  block and the user's words stay the request.
+  turn with a fresh reminder (hook output, the instruction file again) and
+  puts the user's words after it; a reminder left in the request became the
+  text of the turn and the model answered the reminder instead of the
+  question. A reminder that sits after the user's own words is lifted as a
+  block and the user's words stay the request. One kind of reminder is not
+  lifted: a reminder that holds nothing but background task notices is an
+  event of the conversation and stays where it arrived, written out as plain
+  text (the "Background task notices" row of the feature list).
 - Lifts the client's context out of every user message in the history, not
   only the first one: hook reports (`PreToolUse:Write hook additional
   context: …`) and the client's own "You are powered by the model …" line.
