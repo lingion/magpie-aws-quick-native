@@ -94,3 +94,33 @@ test('a call refused while the old turn settles says why, and that it can be mad
     assert.equal((await message(second)).content, 'It is 42.')
   } finally { await h.bridge.close().catch(() => {}); h.restore() }
 })
+
+// A background task's finish notice is such a message too: Claude Code sends
+// it with the results when a sub-agent ends while the main turn is working.
+// It takes the same road as the user's words: the results go to the waiting
+// turn, and the notice is a turn of its own once that turn has ended. It is
+// not attached to a tool result, where the model takes text it did not ask
+// for as injected.
+test('a finish notice that comes with tool results is sent as its own turn, after the old one', { timeout: 60_000 }, async () => {
+  const h = harness('account-a', createSessionStore())
+  try {
+    const notice = '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>\n<task-id>t7</task-id>\n<status>completed</status>\n<summary>Agent "audit" finished</summary>\n<result>The lexer accepts an unclosed string.</result>\n</task-notification>\n</system-reminder>'
+    const { ws, tid, second, sent, refusal } = await resultsThenMessage(h, notice)
+    assert.match(refusal.payload.result.content[0].text, /next message .* arrived/i)
+    const results = sent('tool_result').find((f) => f.payload.tool_call_id === 'call-a')
+    assert.ok(!JSON.stringify(results.payload).includes('unclosed string'), 'the notice is not attached to the result of a tool call')
+    await sleep(LONGER_THAN_THE_QUIET_WINDOW)
+    assert.equal(sent('user_message').length, 0, 'not on top of the turn that is still running')
+
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    const asked = await until(() => sent('user_message')[0], 'the notice')
+    assert.ok(asked.payload.text.includes('Result of background task t7 (completed)'))
+    assert.ok(asked.payload.text.includes('The lexer accepts an unclosed string.'))
+    assert.ok(!asked.payload.text.includes('<task-notification>'))
+
+    await sleep(20)
+    ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'The audit found one defect.' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    assert.equal((await message(second)).content, 'The audit found one defect.')
+  } finally { await h.bridge.close().catch(() => {}); h.restore() }
+})
