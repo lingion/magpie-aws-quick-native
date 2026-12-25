@@ -94,7 +94,7 @@ test('a shortened section is cut between lines, never inside one', () => {
   const { prompt } = sent(LONG, { recall: RECALL_TOOL })
   const original = new Set(LONG.split('\n'))
   const body = prompt.slice(ROUTING.length + 2)
-  const strange = body.split('\n').filter((l) => !original.has(l) && !/^\[.*not shown in this turn.*\]$/.test(l))
+  const strange = body.split('\n').filter((l) => !original.has(l) && !/^\[.*not shown in this turn.*\]$/.test(l) && !/^\[Some sections of these instructions are shortened.*\]$/.test(l))
   assert.deepEqual(strange, [])
 })
 
@@ -113,7 +113,8 @@ test('the client instruction file is reserved whole and the rest is taken by sec
   const system = `${head}\n\n${LONG}`
   const { payload, prompt } = sent(system, { head, recall: RECALL_TOOL })
   assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT)
-  assert.ok(prompt.startsWith(`${ROUTING}\n\n${head}\n\n`), 'the block follows the routing, whole')
+  assert.ok(prompt.startsWith(`${ROUTING}\n\n[Some sections of these instructions are shortened`), 'the routing block is in front, then the line naming what is shortened')
+  assert.ok(openingOf(prompt).after.startsWith(`\n\n${head}\n\n`), 'the block follows, whole')
   assert.equal(prompt.split(CLIENT_CONTEXT_HEAD).length, 2, 'the block is there once')
   assert.ok(prompt.includes('Rule in the middle: every new branch is named wip/<area>-<ticket>.'))
   // The numbers count the whole text, the block included.
@@ -275,6 +276,138 @@ test('a long part of very short lines is paged without slowing down with its len
 
 // Whatever the text is made of, the frame fits, the numbered parts are the
 // text, and every part a note names can be read back whole.
+// Live, 2026-12-25: with only the note inside a shortened section, the model
+// answered from what it saw and did not read the section (0 of 5 probes); with
+// one line at the top naming the shortened sections it read the one the
+// question was about every time (6 of 6).
+const openingOf = (prompt) => {
+  const body = prompt.slice(ROUTING.length + 2)
+  return { first: body.slice(0, body.indexOf('\n')), after: body.slice(body.indexOf('\n')) }
+}
+
+test('a text with shortened sections opens by naming them, by number and heading', () => {
+  const { payload, prompt } = sent(LONG, { recall: RECALL_TOOL })
+  const { first, after } = openingOf(prompt)
+  assert.equal(first, '[Some sections of these instructions are shortened in this message to fit, and stay in force in full: part 2 "Tool use", part 4 "Editing files". Before you answer or act on anything one of these sections covers, read that section in full with the tool read_omitted_instructions. Do not conclude that the instructions say nothing about a subject while a section on it is shortened.]')
+  assert.ok(after.startsWith('\n\nYou work in the user\'s terminal.'), 'the client\'s own opening follows')
+  assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT, `frame is ${frameBytes(TID, payload)} bytes`)
+})
+
+test('the opening line is counted in the frame however little room is left', () => {
+  for (const pad of [0, 20_000, 40_000, 52_000, 56_000, 57_500]) {
+    const payload = { text: 'x'.repeat(pad) }
+    setInstructions(payload, LONG, ROUTING, TID, { recall: RECALL_TOOL })
+    assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT, `with ${pad} bytes of turn text the frame is ${frameBytes(TID, payload)} bytes`)
+    // Counted, not left out: while sections can still be shown by a piece, the line is there.
+    if (pad <= 40_000) assert.match(openingOf(payload.custom_prompt).first, /^\[(Some|Most) sections of these instructions are shortened/, `with ${pad} bytes of turn text`)
+  }
+})
+
+test('the room the opening line takes never turns a text that fits by section into one cut in its middle', () => {
+  const system = Array.from({ length: 100 }, (_, i) => `# Section ${i}\n${prose(`s${i}`, 3000)}\n`).join('')
+  // Across the turn sizes where the frame runs out of room for the headings:
+  // first the line and the sections, then the sections without the line, and
+  // only then the cut in the middle. The line is about 340 bytes, so the
+  // stretch without it is about that wide.
+  const states = []
+  for (let pad = 37_000; pad <= 42_000; pad += 32) {
+    const report = {}
+    const { payload, prompt } = sent(system, { recall: RECALL_TOOL, report }, 'x'.repeat(pad))
+    assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT, `with ${pad} bytes of turn text the frame is ${frameBytes(TID, payload)} bytes`)
+    const middle = prompt.includes('[middle truncated]')
+    const line = /^\[(Some|Most) sections of these instructions are shortened/.test(openingOf(prompt).first)
+    assert.ok(!(middle && line), `with ${pad} bytes: the line names sections of a text cut in its middle`)
+    if (!middle) assert.equal(report.shortened.length, 100, `with ${pad} bytes: every section is numbered`)
+    states.push(middle ? 'middle' : line ? 'line' : 'bare')
+  }
+  const run = states.join(' ').replace(/(\w+)( \1)+/g, '$1')
+  assert.equal(run, 'line bare middle', 'the three layouts come in this order, each once')
+  assert.ok(states.filter((x) => x === 'bare').length >= 8, `the sections went without the line at ${states.filter((x) => x === 'bare').length} of the sizes tried`)
+})
+
+test('a tag block that goes by its heading keeps its closing tag', () => {
+  const system = Array.from({ length: 100 }, (_, i) => `<block_${i}>\n${prose(`b${i}`, 3000)}</block_${i}>\n`).join('')
+  const report = {}
+  const { prompt } = sent(system, { recall: RECALL_TOOL, report })
+  assert.ok(!prompt.includes('[middle truncated]'), 'the text was cut in its middle')
+  assert.equal(report.shortened.length, 100)
+  for (let i = 0; i < 100; i++) {
+    const open = prompt.indexOf(`<block_${i}>\n`)
+    const close = prompt.indexOf(`</block_${i}>\n`)
+    assert.ok(open >= 0 && close > open, `block ${i} opens and closes`)
+    if (i < 99) assert.ok(close < prompt.indexOf(`<block_${i + 1}>\n`), `block ${i} closes before the next one opens`)
+  }
+  const parts = instructionParts(system)
+  for (const n of [1, 50, 100]) assert.equal(readWhole(system, '', n), parts[n - 1])
+})
+
+test('a section that opens with blank lines still goes by its heading', () => {
+  const system = `\n\n# Important heading\n${prose('first', 9000)}\n` + Array.from({ length: 99 }, (_, i) => `# Section ${i}\n${prose(`s${i}`, 3000)}\n`).join('')
+  const { prompt } = sent(system, { recall: RECALL_TOOL })
+  assert.ok(!prompt.includes('[middle truncated]'), 'the text was cut in its middle')
+  assert.ok(prompt.includes('# Important heading\n[About '), 'the heading is followed by its note')
+})
+
+test('a section with nothing to name it by is named by its number alone', () => {
+  const { prompt } = sent(`#\n\n${prose('only', 90_000)}`, { recall: RECALL_TOOL })
+  const { first } = openingOf(prompt)
+  assert.match(first, /in full: part 1\. Before you answer/)
+  assert.ok(!first.includes('""'), first)
+})
+
+test('nothing is said at the top when nothing is shortened, or when it cannot be read back', () => {
+  assert.ok(!sent('# One\nfirst rule\n', { recall: RECALL_TOOL }).prompt.includes('shortened in this message'))
+  assert.ok(!sent(LONG).prompt.includes('shortened in this message'))
+})
+
+test('a heading with quotes or great length is named in short', () => {
+  const system = `# The "long" heading ${'h'.repeat(200)}\n${prose('a', 70_000)}\n# End\nlast\n`
+  const { first } = openingOf(sent(system, { recall: RECALL_TOOL }).prompt)
+  assert.match(first, /: part 1 "The 'long' heading h{40}…"\. Before/)
+})
+
+// Live, 2026-12-25: 7 of 47 frames with instructions had more long sections
+// than the frame could show 700 bytes of (a rebuilt thread hands its work log
+// over in the same frame), and went out cut in the middle with nothing to
+// read back.
+test('a text with more long sections than the frame can show keeps every heading, and every section reads back', () => {
+  const system = Array.from({ length: 100 }, (_, i) => `# Section ${i}\n${prose(`s${i}`, 3000)}\n`).join('')
+  const report = {}
+  const { payload, prompt } = sent(system, { recall: RECALL_TOOL, report })
+  assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT, `frame is ${frameBytes(TID, payload)} bytes`)
+  assert.ok(!prompt.includes('[middle truncated]'), 'the text was cut in its middle')
+  for (let i = 0; i < 100; i++) assert.ok(prompt.includes(`# Section ${i}\n`), `heading of section ${i}`)
+  const numbers = [...prompt.matchAll(/call the tool read_omitted_instructions with part (\d+)\./g)].map((m) => Number(m[1]))
+  assert.deepEqual(numbers, Array.from({ length: 100 }, (_, i) => i + 1), 'every section says how to read it')
+  assert.deepEqual(report.shortened, numbers)
+  const parts = instructionParts(system)
+  for (const n of [1, 37, 100]) assert.equal(readWhole(system, '', n), parts[n - 1])
+  // Too many to name one by one: the line at the top says so in general.
+  assert.equal(openingOf(prompt).first, '[Most sections of these instructions are shortened in this message to fit, and stay in force in full; each carries a note with its part number. Before you answer or act on anything one of these sections covers, read that section in full with the tool read_omitted_instructions. Do not conclude that the instructions say nothing about a subject while a section on it is shortened.]')
+  // The room goes to as many sections as can show a readable piece.
+  const pieces = prompt.split(/(?=^# Section \d+$)/m).slice(1)
+  assert.ok(pieces.filter((p) => p.length > 600).length >= 60, 'most sections still show a piece of their text')
+})
+
+test('a short rule among too many long sections arrives whole', () => {
+  const long = (i) => `# Long ${i}\n${prose(`l${i}`, 4000)}\n`
+  const system = `${Array.from({ length: 45 }, (_, i) => long(i)).join('')}# Branch names\nRule in the middle: every new branch is named wip/<area>-<ticket>.\n\n${Array.from({ length: 45 }, (_, i) => long(45 + i)).join('')}`
+  const { payload, prompt } = sent(system, { recall: RECALL_TOOL })
+  assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT)
+  assert.ok(!prompt.includes('[middle truncated]'))
+  assert.ok(prompt.includes('# Branch names\nRule in the middle: every new branch is named wip/<area>-<ticket>.\n'))
+})
+
+test('a text that cannot be read back is still cut in its middle when it has too many long sections', () => {
+  const system = Array.from({ length: 100 }, (_, i) => `# Section ${i}\n${prose(`s${i}`, 3000)}\n`).join('')
+  const { payload, prompt } = sent(system)
+  assert.ok(frameBytes(TID, payload) <= UPSTREAM_TEXT_LIMIT)
+  assert.ok(prompt.includes('[middle truncated]'))
+})
+
+// Measured live, 2026-12-25: Quick shows the model a tool result of 19514
+// bytes whole, and of one of 20017 only the first 1000 characters ("[preview
+// 1000/20017 chars]", the rest saved to a file the model has to go and open).
 test('one answer of a read is small enough for the model to be shown all of it', () => {
   const cjk = `# 规则\n${'每次提交之前都要先在项目根目录运行一次完整的构建。\n'.repeat(1500)}`
   for (const system of [LONG, cjk]) {
@@ -306,8 +439,9 @@ test('texts of any make-up fit the frame and read back whole', (t) => {
     () => `😀 emoji line ${'🙂'.repeat(rnd(2000))}\n`,
   ]
   // The cut in the middle is the answer only when there are more sections
-  // than the room can show: each needs its floor of 700 bytes, or all of
-  // itself when it is shorter. The reserved head and the rest have a room each.
+  // than the room can show the headings of: each needs its heading and its
+  // note, 420 bytes at the most here, or all of itself when it is shorter.
+  // The reserved head and the rest have a room each.
   let tooMany = 0
   let bySection = 0
   for (let round = 0; round < 60; round++) {
@@ -316,7 +450,8 @@ test('texts of any make-up fit the frame and read back whole', (t) => {
     while (system.length < want) system += pieces[rnd(pieces.length)]()
     const head = rnd(3) === 0 ? system.slice(0, system.indexOf('\n', rnd(Math.min(system.length, 50_000))) + 1) : ''
     const routing = `\n\n# QuickWay tool routing\n${'- Tool: quickway__0123456789abcdef_Tool\n'.repeat(rnd(500))}`
-    const payload = { text: 'x'.repeat(rnd(3000)) }
+    // One round in three has a large turn text, so the frame is tight.
+    const payload = { text: 'x'.repeat(rnd(3) === 0 ? rnd(Math.max(1, 56_000 - routing.length)) : rnd(3000)) }
     const report = {}
     const budget = UPSTREAM_TEXT_LIMIT - frameBytes(TID, { ...payload, system_prompt: 'Follow the application instructions supplied for this turn.', custom_prompt: `${routing}\n\n` })
     setInstructions(payload, system, routing, TID, { head, recall: RECALL_TOOL, report })
@@ -324,12 +459,12 @@ test('texts of any make-up fit the frame and read back whole', (t) => {
     assert.ok(payload.custom_prompt.startsWith(routing), `round ${round}: the routing block is whole`)
     const parts = instructionParts(system, head)
     assert.equal(parts.join(''), system, `round ${round}: the parts are the text`)
-    const floors = (list) => list.reduce((sum, p) => sum + Math.min(escapedBytes(p), 700), 0)
+    const floors = (list) => list.reduce((sum, p) => sum + Math.min(escapedBytes(p), 420), 0)
     const headCount = head && head.length < system.length ? splitSections(head).length : 0
     const headRoom = !headCount ? 0 : Math.min(escapedBytes(head), Math.max(Math.floor(budget / 2), budget - 16 - escapedBytes(system.slice(head.length))))
     const overfull = (headCount && floors(parts.slice(0, headCount)) > headRoom) || floors(parts.slice(headCount)) > budget - 16 - (headCount ? headRoom + 16 : 0)
     if (payload.custom_prompt.includes('[middle truncated]')) {
-      assert.ok(overfull, `round ${round}: cut in the middle although every section had room for its floor`)
+      assert.ok(overfull, `round ${round}: cut in the middle although every section had room for its heading`)
       tooMany++
     } else bySection++
     for (const m of payload.custom_prompt.matchAll(/call the tool read_omitted_instructions with part (\d+)/g)) {
@@ -347,6 +482,7 @@ test('texts of any make-up fit the frame and read back whole', (t) => {
       assert.equal(read, parts[n - 1], `round ${round}: part ${n} reads back whole`)
     }
   }
+  assert.ok(tooMany < 30, `${tooMany} of 60 rounds were cut in the middle`)
   t.diagnostic(`of 60 rounds, ${bySection} were whole or cut by section and ${tooMany} had too many sections for that`)
 })
 

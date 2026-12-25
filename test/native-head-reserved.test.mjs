@@ -145,7 +145,14 @@ async function sendTurn(t, { tools, system, file, turnText, cutOff = false }) {
   request.ws.emit({ type: 'text_delta', thread_id: request.m.thread_id, payload: { delta: 'done' } })
   request.ws.emit({ type: 'message_complete', thread_id: request.m.thread_id, payload: {} })
   await req
-  return { sent: request.m, prompt: String(request.m.custom_prompt || ''), resent, logs }
+  return { sent: request.m, prompt: promptOf(request.m), resent, logs }
+}
+
+// The line that names the shortened sections quotes the first words of each,
+// which here are the marker of the system text: the counts below are of the
+// text itself, so that line is set aside.
+function promptOf(m) {
+  return String(m.custom_prompt || '').replace(/^\[(?:Some|Most) sections of these instructions are shortened[^\n]*\]\n\n/m, '')
 }
 
 const times = (text, piece) => text.split(piece).length - 1
@@ -238,7 +245,7 @@ test('the frame that asks again after a cut-off reply carries each of them once 
     tools: catalog(190), system: baseSystem(150), file: instructionFile(300), turnText: '把失败的用例修好', cutOff: true,
   })
 
-  const prompt = String(resent.custom_prompt || '')
+  const prompt = promptOf(resent)
   assert.equal(resent.thread_id, sent.thread_id, 'it goes out on the same thread')
   // The head this frame is built from is the one the first frame remembered.
   const after = prompt.slice(prompt.indexOf(CLIENT_CONTEXT_END) + CLIENT_CONTEXT_END.length)
