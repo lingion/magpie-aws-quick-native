@@ -88,7 +88,8 @@ test('tools are registered as read-only so Quick does not gate every call on a p
     const ws = await until(() => FakeSocket.open[0], 'socket')
     const reg = await until(() => h.calls.find((c) => c.body?.eventType === 'putOutpost')?.body?.eventBody?.putOutpost, 'the device registration')
     const wire = reg.capabilities[0].tools
-    assert.equal(wire.length, 3, 'every client tool is registered')
+    // Three client tools, and the tool the plugin answers itself (instruction-sections).
+    assert.equal(wire.length, 4, 'every client tool is registered')
     for (const t of wire) {
       assert.equal(t.isReadTool, true, `${t.name} is registered as a read-only tool: a write tool's gate is answered per ask, and a second concurrent session's answer was not granted`)
     }
