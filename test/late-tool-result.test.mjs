@@ -277,7 +277,10 @@ test('a different call after the message goes to the client, and the told result
   await until(() => results().find((r) => r.tool_call_id === 'c7'), 'the result of the other call')
   // The file may have changed by now: this read is a new one.
   ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c8', tool_name: wire, arguments: ARGS } })
-  const again = await handed(third, 'the later read handed to the client')
+  const again = await Promise.race([
+    handed(third, 'the later read handed to the client'),
+    until(() => results().find((r) => r.tool_call_id === 'c8'), 'an outcome for the later read').then(() => 'answered here'),
+  ])
+  assert.notEqual(again, 'answered here', 'a later read of the same file is not answered from what was told')
   assert.equal(again.tool_calls.length, 1, 'a later read of the same file is handed to the client')
-  assert.equal(results().filter((r) => r.tool_call_id === 'c8').length, 0)
 }))
