@@ -36,7 +36,9 @@ import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoR
 // argument below): a Quick thread outlives the device it was opened on and
 // even the host process (verified live: unregister + re-register of the same
 // outpost, and the same thread_id bound to a completely different outpost id,
-// both continued the model's own history). Dropping the cache on every host
+// both continued the model's own history), for as long as it is not left
+// unused too long (THREAD_IDLE_MAX_MS in lib/sessions.mjs: Quick holds a
+// thread's earlier turns for a limited time). Dropping the cache on every host
 // restart was what turned a mid-session turn into a full replay of the
 // transcript, and a replayed transcript is what the model called a forwarded
 // record rather than its own context.
