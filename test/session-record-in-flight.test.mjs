@@ -378,6 +378,67 @@ test('a record that cannot be this request\'s makes nobody wait', { timeout: 90_
   }
 })
 
+// Two requests of one conversation wait for the same record in use (the
+// conversation's main request and a retry of it, on two other accounts). When
+// the turn in flight ends, neither may open a thread of its own or hand the
+// history over as a work log: both are passed to the account the record names.
+test('two requests waiting on one record both go to the account that holds it', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  const c = account('account-c', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  let answering
+  const answeredServed = new Set()
+  // Answer every turn the holding account sends after the short request ends.
+  // A second copy of a request whose turn is still running is answered there
+  // the way any account answers it (pre-existing), so the loop answers turns
+  // until both requests are done.
+  const answerRest = () => {
+    const served = a.sent().length
+    answering = setInterval(() => {
+      for (const { ws, m } of a.sent().slice(served)) {
+        if (answeredServed.has(m)) continue
+        answeredServed.add(m)
+        if (String(m.text || '').includes('second request')) ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'second answer' } })
+        else {
+          ws.emit({ type: 'thinking_delta', thread_id: m.thread_id, payload: { delta: 'calling load_skill for quickway' } })
+          ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
+        }
+        ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+      }
+    }, 20)
+  }
+  try {
+    const { tid, reply, side, sideTurn } = await sideTurnInFlight(a)
+    const next = chatNext(reply)
+    const onB = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: next }, { sessionKey: SID })
+    const onC = c.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: next }, { sessionKey: SID })
+    await until(() => b.logs.some((l) => l.includes(WAITING)) && c.logs.some((l) => l.includes(WAITING)), 'both accounts to wait')
+    assert.equal(b.sent().length, 0, `B writes nothing while waiting: ${b.logs.join('\n')}`)
+    assert.equal(c.sent().length, 0, `C writes nothing while waiting: ${c.logs.join('\n')}`)
+    const served = a.sent().length
+    answerRest()
+    a.answer(sideTurn, 'side answer')
+    await side
+    const [resB, resC] = await Promise.all([onB, onC])
+    assert.equal((await resB.json()).choices[0].message.content, 'second answer')
+    assert.equal((await resC.json()).choices[0].message.content, 'second answer')
+    assert.equal(b.sent().length, 0, 'B opened no thread')
+    assert.equal(c.sent().length, 0, 'C opened no thread')
+    for (const acc of [b, c]) {
+      for (const l of acc.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over on ${acc === b ? 'B' : 'C'}: ${l}`)
+      assert.ok(acc.logs.some((l) => l.includes(`passing the request to account ${A}`)), acc.logs.join('\n'))
+    }
+    const asked = a.sent().slice(served).map(({ m }) => m)
+    assert.ok(asked.some((m) => m.thread_id === tid && String(m.text || '').includes('second request')), `the first of the two runs on the conversation's thread: ${a.logs.join('\n')}`)
+  } finally {
+    clearInterval(answering)
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+    await c.bridge.close().catch(() => {})
+  }
+})
+
 test('the stand-ins for fetch and WebSocket are taken off again', () => {
   globalThis.fetch = fetchAtLoad
   globalThis.WebSocket = socketAtLoad
