@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { AwsQuickAuthPlugin } from './lib/provider.mjs'
+import { AwsQuickAuthPlugin, hostLog } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
 import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
@@ -132,7 +132,9 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
           // The request's own options come along: the thread being handed over
           // travels in them, and dropping it made this path start from the
           // transcript while the bridge had already let go of the thread.
-          options: { ...opts, identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
+          // With the bridge's own fallback for a host that gives no log function
+          // (see `log` below): this path wrote nothing at all without it.
+          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
         })
       },
       identity,
