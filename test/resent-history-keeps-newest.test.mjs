@@ -304,3 +304,104 @@ test('a tool result over the cap keeps its closing failure and says how much of 
     await h.done()
   }
 })
+
+// W1. The cap used to be measured on raw bytes while the frame is JSON that
+// escapes quotes, backslashes and newlines. A result whose raw size sits just
+// under RESULT_CAP can escape to well over it, and the frame was over Quick's
+// limit (and refused whole) without any test noticing. The same input now
+// measured with escapedBytes stays under RESULT_CAP and under UPSTREAM_TEXT_LIMIT
+// as frameBytes counts it.
+//
+// Locks: the tool_result text is at most RESULT_CAP measured with escapedBytes,
+// the serialized tool_result frame is at most UPSTREAM_TEXT_LIMIT, and both
+// markers survive with the omission note.
+const escHead = 'ESC-HEAD-1180'
+const escTail = 'ESC-TAIL-2244 FAILED: 3 of 40 checks, exit code 1'
+const escRow = (n) => `row ${n}: "a" \\b \\ "c"\t\\d "e"\n`
+const escapedRun = (() => {
+  let s = `${escHead}\n`
+  let i = 0
+  while (Buffer.byteLength(s) < 50 * 1024) s += escRow(i++)
+  return `${s}${escTail}`
+})()
+// The same measure as frameBytes in lib/translate.mjs: the JSON frame Quick
+// receives, not the base64 envelope the socket wraps around it.
+const frameBytesOf = (evt) => Buffer.byteLength(JSON.stringify(evt))
+
+test('a result full of quotes, backslashes and newlines is measured escaped: it fits both caps and keeps its ends', { timeout: 60_000 }, async () => {
+  const h = newBridge()
+  try {
+    const first = h.ask([sys, { role: 'user', content: 'run the checks' }], 'sess-escaped-result')
+    const primed = await h.nth(1)
+    h.answer(primed, 'calling load_skill')
+    const x = await h.nth(2)
+    h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wire(), arguments: {} })
+    const reply = (await (await first).json()).choices[0].message
+    const second = h.ask([sys, { role: 'user', content: 'run the checks' }, reply, { role: 'tool', tool_call_id: 'c1', content: escapedRun }], 'sess-escaped-result')
+    const frame = await until(() => x.ws.frames.find((f) => f.type === 'tool_result' && f.payload.tool_call_id === 'c1'), 'the tool result')
+    const text = String(frame.payload.result.content[0].text)
+    const escaped = escapedBytes(text)
+    assert.ok(escaped <= RESULT_CAP, `the result text is ${escaped} escaped bytes against a cap of ${RESULT_CAP} (raw ${Buffer.byteLength(text)})`)
+    const written = frameBytesOf(frame)
+    assert.ok(written <= UPSTREAM_TEXT_LIMIT, `the serialized tool_result frame is ${written} bytes against a limit of ${UPSTREAM_TEXT_LIMIT}`)
+    assert.ok(text.includes(escHead), `the opening of the result was cut: ${text.slice(0, 200)}`)
+    assert.ok(text.includes(escTail), `the closing failure was cut out: ${text.slice(-400)}`)
+    assert.match(text, /\d+[ -]?byte[s]? .*middle.* (omitted|not shown|not sent)/i, `the result does not say what it left out: ${text.slice(-400)}`)
+    h.answer(x, 'the checks failed')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.done()
+  }
+})
+
+// W2. `sendResults(d, results, extra)` appends `extra` to the last result;
+// the call site passes `changedNote(d)` when the thread's tool list changed
+// while it waited for the result. With the old head-only cap a long result
+// pushed that note out entirely, so the model never learned to load the skill
+// again. It must survive verbatim behind the kept tail, and the frame must
+// stay under the limit.
+//
+// Locks: the changed-tool-list note appears whole in the tool_result frame,
+// the long result keeps its start and end, and the serialized frame fits.
+const changedTail = 'CHANGED-TAIL-8801 FAILED: 2 of 9 checks, exit code 1'
+const changedRun = (() => {
+  let s = 'CHANGED-HEAD-3307 build started\n'
+  let i = 0
+  while (Buffer.byteLength(s) < 50 * 1024) s += escRow(i++)
+  return `${s}${changedTail}`
+})()
+
+test('a long tool result still carries the changed-tool-list note whole at its end', { timeout: 60_000 }, async () => {
+  const h = newBridge()
+  try {
+    // Turn one registers the device with one tool and asks for it; the turn
+    // stays open waiting for the result.
+    const first = h.ask([sys, { role: 'user', content: 'build it' }], 'sess-changed-note')
+    const primed = await h.nth(1)
+    h.answer(primed, 'calling load_skill')
+    const x = await h.nth(2)
+    h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wire(), arguments: {} })
+    const reply = (await (await first).json()).choices[0].message
+    // Turn two: same request, one more tool — the device is re-registered and
+    // the result goes back with the note that the tool list changed.
+    const more = [tool('Read'), tool('Write')]
+    const second = h.bridge.handle({
+      model: 'smart', stream: false, tools: more,
+      messages: [sys, { role: 'user', content: 'build it' }, reply, { role: 'tool', tool_call_id: 'c1', content: changedRun }],
+    }, { sessionKey: 'sess-changed-note', signal: undefined })
+    const frame = await until(() => x.ws.frames.find((f) => f.type === 'tool_result' && f.payload.tool_call_id === 'c1'), 'the tool result')
+    const text = String(frame.payload.result.content[0].text)
+    assert.match(text, /tool list of this session's device .*was updated.*load_skill/, `the changed-tool-list note went missing behind the long result: ${text.slice(-400)}`)
+    const note = text.slice(text.indexOf('The tool list of this session'))
+    assert.ok(note.startsWith('The tool list of this session'), `the note is not whole: ${note.slice(0, 200)}`)
+    assert.ok(note.includes('quickway'), `the note lost its load_skill instruction: ${note.slice(-200)}`)
+    assert.ok(text.includes('CHANGED-HEAD-3307'), `the opening of the result was cut: ${text.slice(0, 200)}`)
+    assert.ok(text.includes(changedTail), `the closing failure was cut: ${text.slice(-400)}`)
+    const written = frameBytesOf(frame)
+    assert.ok(written <= UPSTREAM_TEXT_LIMIT, `the serialized tool_result frame is ${written} bytes against a limit of ${UPSTREAM_TEXT_LIMIT}`)
+    h.answer(x, 'the build failed')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.done()
+  }
+})
