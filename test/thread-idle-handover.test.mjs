@@ -208,6 +208,58 @@ test('a thread left alone for twenty minutes is still continued with the new mes
   }
 })
 
+// Measured with a real client (2026-12-26): a thread left alone for 300
+// minutes still remembered what it had been told; one left alone for 345
+// minutes answered that it could see no earlier message. A thread idle for
+// 300 minutes must therefore not be continued with the new message only.
+test('a thread left alone for 300 minutes is not continued: the conversation goes to a new thread with what came before', { timeout: 30_000 }, async () => {
+  const restore = world()
+  const clock = { ahead: 0 }
+  const h = host(createSessionStore(), clock)
+  try {
+    const { tid, reply } = await firstTurn(h)
+    await h.bridge.close()
+    clock.ahead = 300 * MINUTE
+
+    const second = h.bridge.handle(followUp(reply), options)
+    const next = await serveNext(1)
+    assert.ok(await second, 'the request was served')
+
+    assert.notEqual(next.tid, tid, 'the old thread was not continued')
+    assert.ok(next.primed, 'the new thread was set up like any new thread')
+    assert.match(next.asked, /harbour ledger/, 'what the user said before reached the new thread')
+    assert.match(next.asked, /three things are left to do/, 'so did the answer the user is replying to')
+    assert.match(next.asked, /do all three of them/, 'and the new message')
+    assert.ok(h.logs.some((l) => /not resuming/.test(l) && /idle/.test(l) && l.includes(tid.slice(0, 8))), `the log says why the thread was left: ${h.logs.join(' | ')}`)
+  } finally {
+    await h.bridge.close().catch(() => {})
+    restore()
+  }
+})
+
+test('a thread left alone for 280 minutes is still continued with the new message only', { timeout: 30_000 }, async () => {
+  const restore = world()
+  const clock = { ahead: 0 }
+  const h = host(createSessionStore(), clock)
+  try {
+    const { tid, reply } = await firstTurn(h)
+    await h.bridge.close()
+    clock.ahead = 280 * MINUTE
+
+    const second = h.bridge.handle(followUp(reply), options)
+    const next = await serveNext(1)
+    assert.ok(await second, 'the request was served')
+
+    assert.equal(next.tid, tid, 'the same thread carried on')
+    assert.ok(!next.primed, 'with no setup turn')
+    assert.match(next.asked, /do all three of them/)
+    assert.ok(!/harbour ledger/.test(next.asked), 'and nothing it already holds was sent again')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    restore()
+  }
+})
+
 test('the time of the last turn survives a host restart', { timeout: 30_000 }, async () => {
   const restore = world()
   const dir = mkdtempSync(join(tmpdir(), 'idle-handover-'))

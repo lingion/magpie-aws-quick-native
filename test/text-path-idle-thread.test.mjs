@@ -165,6 +165,30 @@ test('a thread left alone for twenty minutes is still continued by the text path
   },
 ))
 
+// A thread idle for 300 minutes was still remembered by Quick when it was
+// measured with a real client, and one idle for 345 minutes was not (see
+// THREAD_IDLE_MAX_MS). The text path applies the same limit as the native path.
+test('a thread left alone for 300 minutes is not continued by the text path: the conversation goes to a new thread', { timeout: 30_000 }, scenario(
+  older(300 * MINUTE),
+  ({ opened, next, logs, rows }) => {
+    assert.notEqual(next.tid, opened.tid, 'the old thread was not continued')
+    assert.deepEqual(rows().filter((r) => r.threadId === opened.tid), [], 'and nothing on disk names it any longer')
+    assert.match(next.text, /harbour ledger/, 'what the user said before reached the new thread')
+    assert.match(next.text, /three things are left to do/, 'so did the answer the user is replying to')
+    assert.match(next.text, /do all three of them/, 'and the new message')
+    assert.ok(logs.some((l) => /idle/.test(l) && l.includes(opened.tid.slice(0, 8))), `the log says why the thread was left: ${logs.join(' | ')}`)
+  },
+))
+
+test('a thread left alone for 280 minutes is still continued by the text path with the new message only', { timeout: 30_000 }, scenario(
+  older(280 * MINUTE),
+  ({ opened, next }) => {
+    assert.equal(next.tid, opened.tid, 'the same thread carried on')
+    assert.match(next.text, /do all three of them/)
+    assert.ok(!/harbour ledger/.test(next.text), 'and nothing it already holds was sent again')
+  },
+))
+
 // The rows are dated as if they had been written again just now without a
 // turn: only the time of the turn itself can say how old the thread is.
 test('a text-path record written again later is still judged by its last turn', { timeout: 30_000 }, scenario(
@@ -184,13 +208,14 @@ test('a text-path record from before the time was noted is judged by when its ro
 ))
 
 // A turn that continues a thread is a turn: the thread is as young as that
-// turn, not as old as the first one. Two gaps of five hours, ten in all.
-test('a thread used again five hours later is still continued five hours after that', { timeout: 30_000 }, scenario(
-  older(5 * HOUR),
+// turn, not as old as the first one. Two gaps of 280 minutes each, nine hours
+// and twenty in all.
+test('a thread used again 280 minutes later is still continued 280 minutes after that', { timeout: 30_000 }, scenario(
+  older(280 * MINUTE),
   () => {},
   async ({ opened, next, again, rewrite }) => {
     assert.equal(next.tid, opened.tid, 'the second turn continued the thread')
-    rewrite((row) => { if (Number.isFinite(row.turnAt)) row.turnAt -= 5 * HOUR; row.at -= 5 * HOUR })
+    rewrite((row) => { if (Number.isFinite(row.turnAt)) row.turnAt -= 280 * MINUTE; row.at -= 280 * MINUTE })
     const third = await again([...followUp, { role: 'assistant', content: 'carried on' }, { role: 'user', content: 'and the fourth one too' }], 'done')
     assert.equal(third.tid, opened.tid, 'the third turn continued it too')
     assert.match(third.text, /and the fourth one too/)
