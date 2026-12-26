@@ -265,3 +265,42 @@ test('a long follow-up keeps its closing question and its frame stays under the 
     await h.done()
   }
 })
+
+// A tool result over RESULT_CAP was cut with capText too (head only, raw
+// bytes): the errors and the summary a long command ends with were dropped,
+// and the model was given no hint that anything was missing. The cap itself
+// (RESULT_CAP) stays as it is; only the cut changes to head + tail with a
+// marker that says how much of the middle is gone.
+//
+// Locks: the tool_result text is within RESULT_CAP bytes, keeps the command's
+// opening and its closing failure, and carries a marker naming the omitted
+// middle.
+const RESULT_CAP = 48 * 1024
+const runHead = 'RUN-HEAD-7710 build started'
+const runTail = 'RUN-TAIL-4491 FAILED: 3 of 40 checks, exit code 1'
+// Well over RESULT_CAP so the cap really fires: ~2,400 lines of ~30 bytes.
+const longRun = `${runHead}\n${Array.from({ length: 2400 }, (_, i) => `step ${i}: compiling src/file${i}.ts\n`).join('')}${runTail}`
+
+test('a tool result over the cap keeps its closing failure and says how much of the middle is gone', { timeout: 60_000 }, async () => {
+  const h = newBridge()
+  try {
+    const first = h.ask([sys, { role: 'user', content: 'run the build' }], 'sess-long-result')
+    const primed = await h.nth(1)
+    h.answer(primed, 'calling load_skill')
+    const x = await h.nth(2)
+    h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wire(), arguments: {} })
+    const reply = (await (await first).json()).choices[0].message
+    const second = h.ask([sys, { role: 'user', content: 'run the build' }, reply, { role: 'tool', tool_call_id: 'c1', content: longRun }], 'sess-long-result')
+    const frame = await until(() => x.ws.frames.find((f) => f.type === 'tool_result' && f.payload.tool_call_id === 'c1'), 'the tool result')
+    const text = String(frame.payload.result.content[0].text)
+    const bytes = Buffer.byteLength(text)
+    assert.ok(bytes <= RESULT_CAP, `the result text is ${bytes} bytes against a cap of ${RESULT_CAP}`)
+    assert.ok(text.includes(runTail), `the closing failure was cut out of the tool result: ${text.slice(-400)}`)
+    assert.ok(text.includes(runHead), `the opening of the tool result was cut: ${text.slice(0, 200)}`)
+    assert.match(text, /\d+[ -]?byte[s]? .*middle.* (omitted|not shown|not sent)/i, `the result does not say what it left out: ${text.slice(-400)}`)
+    h.answer(x, 'the build failed')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.done()
+  }
+})
