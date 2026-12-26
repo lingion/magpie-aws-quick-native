@@ -51,7 +51,7 @@ FakeSocket.open = []
 export const tool = (name) => ({ type: 'function', function: { name, description: `${name} a file`, parameters: { type: 'object', properties: {} } } })
 
 // One bridge on one account, reading the shared session store.
-export function harness(identity, store, { sessionBinding, textPath, status = () => 200 } = {}) {
+export function harness(identity, store, { sessionBinding, textPath, status = () => 200, now, keepAliveMs, keepSettleMs } = {}) {
   const mine = []
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
@@ -66,6 +66,9 @@ export function harness(identity, store, { sessionBinding, textPath, status = ()
     identity,
     sessionBinding,
     textPath,
+    ...(now ? { now } : {}),
+    ...(keepAliveMs ? { keepAliveMs } : {}),
+    ...(keepSettleMs ? { keepSettleMs } : {}),
     log: (l) => { logs.push(l) },
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }

@@ -56,17 +56,20 @@ const scene = (fn) => async () => {
   globalThis.WebSocket = FakeSocket
   const bridges = []
   const logs = []
+  // Moved ahead by a test that lets time pass.
+  const clock = { ahead: 0 }
   const host = () => {
     const b = createNativeBridge({
       backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
       sessions: createSessionStore({ file: join(dir, 'threads.json') }), identity: `restart-${dir}`, log: (l) => logs.push(l), busyWaitMs: 500,
+      now: () => Date.now() + clock.ahead,
     })
     bridges.push(b)
     return b
   }
   const request = (b, messages, tools = [tool('shell')], opts = {}) => b.handle({ model: 'smart', stream: false, tools, messages, sessionKey: 'chat-1' }, { sessionKey: 'chat-1', ...opts })
   // Two calls when `n` is 2: the thread then waits for both.
-  const callThenRestart = async (n = 1) => {
+  const callThenRestart = async (n = 1, args = (i) => ({ step: i })) => {
     const b = host()
     const pending = request(b, start)
     const ws = await until(() => open[0], 'the socket')
@@ -79,7 +82,7 @@ const scene = (fn) => async () => {
         seen++
         const thread_id = m.payload.thread_id
         const name = /[\w-]*quickway[\w-]*shell/i.exec(JSON.stringify(ws.frames))?.[0] ?? 'shell'
-        if (m.payload.text.includes('run the check')) for (let i = 0; i < n; i++) ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: `call-${i}`, tool_name: name, arguments: { step: i } } })
+        if (m.payload.text.includes('run the check')) for (let i = 0; i < n; i++) ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: `call-${i}`, tool_name: name, arguments: args(i) } })
         else { ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'ready' } }); ws.emit({ type: 'message_complete', thread_id, payload: {} }) }
       }
       return done
@@ -97,7 +100,7 @@ const scene = (fn) => async () => {
     ws.emit({ type: 'message_complete', thread_id, payload: {} })
     return { sent: m, body: await (await pending).json() }
   }
-  try { await fn({ request, callThenRestart, finish, host, logs }) } finally {
+  try { await fn({ request, callThenRestart, finish, host, logs, clock }) } finally {
     for (const b of bridges) await b.close().catch(() => {})
     ;[globalThis.fetch, globalThis.WebSocket] = real
     rmSync(dir, { recursive: true, force: true })
@@ -286,3 +289,180 @@ for (const [type, delta] of [
   test(`a result Quick refused is sent again after a cancel: ${type} ${delta}`, { timeout: 20_000 },
     cancelled(type, delta, (text) => assert.match(text, /RESULT-NINE/)))
 }
+
+// The message is not always believed either. Through the real Claude Code
+// client (2026-12-26) the model called it "a claimed tool result pasted into a
+// user message", and made the same call again to get a result of its own: the
+// client ran a command of five and a half minutes a second time.
+test('a model that makes the same call again after the message is answered with the output it was told', { timeout: 20_000 }, scene(async (s) => {
+  const { reply, next, socket } = await s.callThenRestart()
+  const pending = s.request(next, [...start, reply, ...results(reply)])
+  const ws = await socket()
+  await until(() => ws.of('user_message')[0], 'the delivery')
+  const thread_id = ws.of('session_connect')[0].payload.session_id
+  const name = /[\w-]*quickway[\w-]*shell/i.exec(JSON.stringify(ws.frames))?.[0] ?? 'shell'
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'I only take a result from a call of my own.' } })
+  ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: 'again-0', tool_name: name, arguments: { step: 0 } } })
+  const sent = await until(() => ws.of('tool_result').find((f) => f.payload.tool_call_id === 'again-0'), 'the result for the call made again', 5000)
+  assert.match(JSON.stringify(sent.payload.result), /output-0/)
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: ' It printed output-0.' } })
+  ws.emit({ type: 'message_complete', thread_id, payload: {} })
+  const message = (await (await pending).json()).choices[0].message
+  assert.equal(message.tool_calls?.length ?? 0, 0, 'the client must not get the same call a second time')
+  assert.match(message.content, /It printed output-0\.$/)
+  assert.ok(s.logs.some((l) => /made the same call again after being told/.test(l)), s.logs.join('\n'))
+}))
+
+// Eleven sub-agents at once (2026-12-26, a Codex session): the host restarted
+// while they ran, their eleven results were told in one message, and the model
+// took the message for an injected tool result and made all eleven calls again.
+// The first one was answered here. The second had five letters fewer in its
+// task than the first time, so it was a call of its own, and that used to throw
+// away what was kept for the other nine: ten sub-agents ran a second time.
+//
+// After the message: the delivery on the new device, and the calls the model
+// makes there.
+const afterMessage = async (s, n = 1, args) => {
+  const { reply, next, socket } = await s.callThenRestart(n, args)
+  const pending = s.request(next, [...start, reply, ...results(reply)])
+  const ws = await socket()
+  const sent = await until(() => ws.of('user_message')[0], 'the delivery')
+  const thread_id = ws.of('session_connect')[0].payload.session_id
+  const name = /[\w-]*quickway[\w-]*shell/i.exec(JSON.stringify(ws.frames))?.[0] ?? 'shell'
+  const call = (id, a) => ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: id, tool_name: name, arguments: a } })
+  const answer = (id) => ws.of('tool_result').find((f) => f.payload.tool_call_id === id)
+  const says = (text) => { ws.emit({ type: 'text_delta', thread_id, payload: { delta: text } }); ws.emit({ type: 'message_complete', thread_id, payload: {} }) }
+  return { reply, next, ws, pending, sent, call, answer, says }
+}
+const message = async (pending) => (await (await pending).json()).choices[0].message
+// Where a call went: to the client (the reply that hands it over), or 'answered
+// here'. Told apart at once, so that a wrong outcome fails and does not hang.
+const wentTo = (m, id, pending = m.pending) => Promise.race([
+  message(pending),
+  until(() => m.answer(id), `an outcome for ${id}`).then(() => 'answered here'),
+])
+const output = (frame) => JSON.stringify(frame?.payload.result ?? null)
+
+test('of eleven calls made again, the ten that are the same are answered here, with a reworded one between them', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s, 11)
+  const same = [5, 2, 7, 0, 3, 1, 8, 9, 10]
+  m.call('again-6', { step: 6 })
+  m.call('reworded', { step: 4, note: 'the same task in a few other words' })
+  for (const i of same) m.call(`again-${i}`, { step: i })
+  const reply = await message(m.pending)
+  assert.equal(reply.tool_calls.length, 1, 'only the reworded call is the client\'s to run')
+  assert.deepEqual(JSON.parse(reply.tool_calls[0].function.arguments), { step: 4, note: 'the same task in a few other words' })
+  for (const i of [6, ...same]) assert.match(output(m.answer(`again-${i}`)), new RegExp(`output-${i}\\b`), `call ${i} made again gets its own result`)
+  assert.equal(m.answer('reworded'), undefined)
+}))
+
+test('two calls that were the same from the start each get their own result, and a third is the client\'s to run', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s, 2, () => ({ step: 0 }))
+  m.call('again-a', { step: 0 })
+  m.call('again-b', { step: 0 })
+  await until(() => m.answer('again-b'), 'both calls made again', 5000)
+  assert.match(output(m.answer('again-a')), /output-0\b/)
+  assert.match(output(m.answer('again-b')), /output-1\b/)
+  m.call('third', { step: 0 })
+  const reply = await wentTo(m, 'third')
+  assert.notEqual(reply, 'answered here', 'nothing is kept for a third call')
+  assert.equal(reply.tool_calls.length, 1)
+}))
+
+test('the answer given here says that it is the earlier result and that the call was not run again', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s)
+  m.call('again-0', { step: 0 })
+  const sent = await until(() => m.answer('again-0'), 'the result for the call made again', 5000)
+  assert.match(output(sent), /output-0\b/)
+  assert.match(output(sent), /was not run a second time/)
+  assert.match(output(sent), /make the same call once more/)
+  m.says('It printed output-0.')
+  await m.pending
+}))
+
+test('a model that made one call again still gets the others after the client ran a different call', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s, 3)
+  m.call('again-0', { step: 0 })
+  await until(() => m.answer('again-0'), 'the first call made again', 5000)
+  m.call('other', { step: 99 })
+  const first = await message(m.pending)
+  assert.equal(first.tool_calls.length, 1)
+  const second = s.request(m.next, [...start, m.reply, ...results(m.reply), first, { role: 'tool', tool_call_id: first.tool_calls[0].id, content: 'the other output' }])
+  await until(() => m.answer('other'), 'the result of the other call')
+  m.call('again-2', { step: 2 })
+  const sent = await until(() => m.answer('again-2'), 'the third call made again', 5000)
+  assert.match(output(sent), /output-2\b/)
+  m.says('All three are in.')
+  assert.equal((await message(second)).tool_calls?.length ?? 0, 0)
+}))
+
+test('a call made again that came in after the reply had gone out is answered too, once the other call\'s result is in', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s, 2)
+  m.call('other', { step: 99 })
+  const first = await message(m.pending)
+  assert.equal(first.tool_calls.length, 1)
+  // Written by the model in the same go as the other call, a moment later.
+  m.call('again-0', { step: 0 })
+  const second = s.request(m.next, [...start, m.reply, ...results(m.reply), first, { role: 'tool', tool_call_id: first.tool_calls[0].id, content: 'the other output' }])
+  assert.equal(await wentTo(m, 'again-0', second), 'answered here')
+  assert.match(output(m.answer('again-0')), /output-0\b/)
+  m.says('Both are in.')
+  await second
+}))
+
+test('a result told more than ten minutes ago no longer answers the call: the client runs it', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s)
+  s.clock.ahead += 11 * 60 * 1000
+  m.call('again-0', { step: 0 })
+  const reply = await wentTo(m, 'again-0')
+  assert.notEqual(reply, 'answered here', 'after this long the call is a new one')
+  assert.equal(reply.tool_calls.length, 1)
+}))
+
+test('each call made again starts the ten minutes anew, so a model going through them one by one gets them all', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s, 3)
+  for (const i of [0, 1, 2]) {
+    s.clock.ahead += 6 * 60 * 1000
+    m.call(`again-${i}`, { step: i })
+    assert.equal(await wentTo(m, `again-${i}`), 'answered here', `call ${i}, six minutes after the one before`)
+    assert.match(output(m.answer(`again-${i}`)), new RegExp(`output-${i}\\b`))
+  }
+  m.says('All three are in.')
+  await m.pending
+}))
+
+test('a new message from the user ends it: the same call after that is the client\'s to run', { timeout: 20_000 }, scene(async (s) => {
+  const m = await afterMessage(s)
+  m.says('noted')
+  await m.pending
+  const asked = s.request(m.next, [...start, m.reply, ...results(m.reply), { role: 'assistant', content: 'noted' }, { role: 'user', content: 'run it once more' }])
+  await until(() => m.ws.of('user_message')[1], 'the new question')
+  m.call('fresh', { step: 0 })
+  const reply = await wentTo(m, 'fresh', asked)
+  assert.notEqual(reply, 'answered here', 'the new message ended what was kept')
+  assert.equal(reply.tool_calls.length, 1)
+}))
+
+// What the model objected to in the message (its own words, 2026-12-26): it
+// "reads like an injected tool result, telling me the connection was replaced
+// and to keep going without mentioning it", and it contradicted the errors it
+// had been shown for those calls.
+for (const [how, opts] of [['after a reconnection', {}], ['after a late answer', { late: true }], ['for a call it was told is not back yet', { late: true, tickets: ['T-1'] }]]) {
+  test(`the message ${how} asks for nothing to be kept from the user, and says how to get the result from a call of one's own`, () => {
+    for (const n of [1, 3]) {
+      const text = reboundText(Array.from({ length: n }, (_, i) => ({ text: `out-${i}`, call: { name: 'shell', args: '{}' } })), opts)
+      assert.doesNotMatch(text, /do not mention/i)
+      assert.match(text, /with the same arguments/)
+      assert.match(text, /as a tool result/)
+      assert.match(text, /not run a second time/)
+      assert.match(text, /Continue with the task from here\.$/)
+    }
+  })
+}
+
+test('the message after a reconnection says what the errors shown for those calls were about', () => {
+  const text = reboundText([{ text: 'out', call: { name: 'shell', args: '{}' } }])
+  assert.match(text, /connection to this session's device was replaced/)
+  assert.match(text, /error|offline/i)
+  assert.match(text, /The client has answered it/)
+})

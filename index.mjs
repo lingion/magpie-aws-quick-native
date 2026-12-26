@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { AwsQuickAuthPlugin } from './lib/provider.mjs'
+import { AwsQuickAuthPlugin, hostLog } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
 import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
@@ -36,7 +36,9 @@ import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoR
 // argument below): a Quick thread outlives the device it was opened on and
 // even the host process (verified live: unregister + re-register of the same
 // outpost, and the same thread_id bound to a completely different outpost id,
-// both continued the model's own history). Dropping the cache on every host
+// both continued the model's own history), for as long as it is not left
+// unused too long (THREAD_IDLE_MAX_MS in lib/sessions.mjs: Quick holds a
+// thread's earlier turns for a limited time). Dropping the cache on every host
 // restart was what turned a mid-session turn into a full replay of the
 // transcript, and a replayed transcript is what the model called a forwarded
 // record rather than its own context.
@@ -132,7 +134,9 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
           // The request's own options come along: the thread being handed over
           // travels in them, and dropping it made this path start from the
           // transcript while the bridge had already let go of the thread.
-          options: { ...opts, identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
+          // With the bridge's own fallback for a host that gives no log function
+          // (see `log` below): this path wrote nothing at all without it.
+          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
         })
       },
       identity,
