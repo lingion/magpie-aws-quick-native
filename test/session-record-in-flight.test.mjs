@@ -26,7 +26,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createNativeBridge } from '../lib/native.mjs'
-import { accountFingerprint, createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
+import { accountFingerprint, createSessionStore, sessionKeyScope, sessionScopeFor, replyContent } from '../lib/sessions.mjs'
 
 const tick = () => new Promise((r) => { const t = setTimeout(r, 1); t.ref?.() })
 async function until(fn, what, ms = 20_000) {
@@ -87,7 +87,7 @@ const socketAtLoad = globalThis.WebSocket
 globalThis.fetch = async () => ({ status: 200 })
 globalThis.WebSocket = FakeSocket
 
-function account(identity, store, { sessionBinding = 'quota', peer, busyWaitMs } = {}) {
+function account(identity, store, { sessionBinding = 'quota', peer, busyWaitMs, now } = {}) {
   // Both bridges run in one process: each account's sockets are told apart by
   // the host they connect to, and only those opened since this account was
   // made count (an earlier test used the same names).
@@ -102,6 +102,7 @@ function account(identity, store, { sessionBinding = 'quota', peer, busyWaitMs }
     sessionBinding,
     ...(peer ? { peer } : {}),
     ...(busyWaitMs ? { busyWaitMs } : {}),
+    ...(now ? { now } : {}),
     log: (l) => logs.push(l),
   })
   const sent = () => mine().flatMap((ws) => ws.userMessages().map((m) => ({ ws, m })))
@@ -265,17 +266,69 @@ test('a new subagent of the same client session does not wait for the main turn'
     const turnB = await b.turnWith('subagent: list the files')
     assert.ok(Date.now() - before < 5_000, 'the subagent on account B wrote at once')
     assert.ok(![...a.logs, ...b.logs].some((l) => l.includes(WAITING)), `nobody waited for the main turn: ${[...a.logs, ...b.logs].join('\n')}`)
+    assert.ok(!b.logs.some((l) => l.includes('passing the request to account')), `no redirect: ${b.logs.join('\n')}`)
     b.answer(turnB, 'subagent answer')
-    assert.equal((await (await onB).json()).choices[0].message.content, 'subagent answer')
+    const resB = await onB
+    assert.equal(resB.status, 200, 'the subagent on account B was answered here, not refused')
+    assert.equal((await resB.json()).choices[0].message.content, 'subagent answer')
     // On the account that holds the main turn.
     const onA = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: subagent }, { sessionKey: SID })
     const turnA = await a.turnWith('subagent: list the files')
     assert.ok(Date.now() - before < 5_000, 'the subagent on account A wrote at once')
     assert.ok(![...a.logs, ...b.logs].some((l) => l.includes(WAITING)), `nobody waited for the main turn: ${[...a.logs, ...b.logs].join('\n')}`)
+    assert.ok(!a.logs.some((l) => l.includes('passing the request to account')), `no redirect: ${a.logs.join('\n')}`)
     a.answer(turnA, 'subagent answer')
-    assert.equal((await (await onA).json()).choices[0].message.content, 'subagent answer')
+    const resA = await onA
+    assert.equal(resA.status, 200, 'the subagent on account A was answered here, not refused')
+    assert.equal((await resA.json()).choices[0].message.content, 'subagent answer')
     // The main turn was still unanswered throughout.
     a.answer(sideTurn, 'side answer')
+    await side
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// A subagent with its own multi-turn conversation on this account (its
+// content records live here) continues its own thread at once, even while the
+// main conversation's session record under the same session id is in use on
+// another account: the record in use is not this request's thread.
+test('a subagent with its own conversation on this account does not wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    // The subagent's own two turns on B, under the same session id.
+    const s1 = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'sub first' }] }, { sessionKey: SID })
+    const t1 = await b.turnWith('sub first')
+    b.answer(t1, 'sub answer one')
+    const r1 = (await (await s1).json()).choices[0].message
+    const s2 = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'sub first' }, r1, { role: 'user', content: 'sub second' }] }, { sessionKey: SID })
+    const t2 = await b.turnWith('sub second')
+    assert.equal(t2.tid, t1.tid, 'the subagent continues its own thread')
+    b.answer(t2, 'sub answer two')
+    const r2 = (await (await s2).json()).choices[0].message
+    // The main conversation's record is in use on A.
+    const m1 = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'main first' }] }, { sessionKey: SID })
+    const mt = await a.turnWith('main first')
+    a.answer(mt, 'main answer')
+    const mr = (await (await m1).json()).choices[0].message
+    const side = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'rewritten main' }, mr, { role: 'user', content: 'main side' }] }, { sessionKey: SID })
+    const sideTurn = await a.turnWith('main side')
+    // The subagent's third turn arrives on B while that record is in use.
+    const before = Date.now()
+    const s3 = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'sub first' }, r1, { role: 'user', content: 'sub second' }, r2, { role: 'user', content: 'sub third' }] }, { sessionKey: SID })
+    const t3 = await b.turnWith('sub third')
+    assert.ok(Date.now() - before < 5_000, 'the subagent wrote at once')
+    assert.equal(t3.tid, t1.tid, 'the subagent continued its own thread')
+    assert.ok(!b.logs.some((l) => l.includes(WAITING)), `nobody waited for the main record: ${b.logs.join('\n')}`)
+    assert.ok(!b.logs.some((l) => l.includes('passing the request to account')), `no redirect: ${b.logs.join('\n')}`)
+    b.answer(t3, 'sub answer three')
+    const res3 = await s3
+    assert.equal(res3.status, 200, 'the subagent was answered on its own account')
+    assert.equal((await res3.json()).choices[0].message.content, 'sub answer three')
+    a.answer(sideTurn, 'main side answer')
     await side
   } finally {
     await a.bridge.close().catch(() => {})
@@ -378,10 +431,157 @@ test('a record that cannot be this request\'s makes nobody wait', { timeout: 90_
   }
 })
 
+// A thread a background job without tools opened (what 0.2.0 left behind: the
+// chat was answered on the job's thread) is not this request's thread, however
+// well the session record under the session id fits its history. The job's own
+// record for that thread has no tools and an answer the chat never received,
+// so `startedElsewhere` says the thread began elsewhere, and a request of the
+// chat must not wait for a turn running on it either.
+test('a thread a background job opened makes nobody wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const first = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'first request' }] }, { sessionKey: SID })
+    const opening = await a.turnWith('first request')
+    a.answer(opening, 'first answer')
+    const reply = (await (await first).json()).choices[0].message
+    // The job's record for the thread the chat now runs on, written before the
+    // chat's own record is taken for the turn in flight.
+    store.set('job:probe', { threadId: opening.tid, account: A, toolNames: [], replyKey: 'x', replyText: 'memories', callIds: [], sid: SID })
+    const side = a.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [{ role: 'user', content: 'the same request as the client rewrote it' }, reply, { role: 'user', content: 'side question again' }],
+    }, { sessionKey: SID })
+    const sideTurn = await a.turnWith('side question again')
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    const turn = await b.turnWith('second request')
+    assert.ok(!b.logs.some((l) => l.includes(WAITING)), `nobody waits for a thread that began elsewhere: ${b.logs.join('\n')}`)
+    b.answer(turn, 'second answer')
+    assert.equal((await (await next).json()).choices[0].message.content, 'second answer')
+    a.answer(sideTurn, 'side answer')
+    await side
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// A readable record of a background job without tools is not this request's
+// record, even when its reply text happens to equal the newest assistant
+// message of this conversation ("ok", "done"). It must not make the record in
+// use look readable, or the wait is skipped and the conversation starts over
+// on this account.
+test('a toolless record with the same reply text does not skip the wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const { tid, reply, side, sideTurn } = await sideTurnInFlight(a)
+    // Account B holds a readable record of an unrelated background job (no
+    // tools) whose reply text equals the newest assistant message.
+    const skB = `sess:${sessionScopeFor('account-b')}:${SID}`
+    store.set(skB, { threadId: 'job-thread-b', account: 'account-b', toolNames: [], replyText: replyContent(reply), callIds: [], sid: SID })
+    const sentBefore = b.sent().length
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    await until(() => b.sent().length > sentBefore || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
+    assert.equal(b.sent().length, sentBefore, `nothing is written while the record is in use: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(WAITING)), `account B waited: ${b.logs.join('\n')}`)
+    a.answer(sideTurn, 'side answer')
+    await side
+    const turn = await a.turnWith('second request')
+    assert.equal(turn.tid, tid, `the request continues the conversation's thread: ${a.logs.join('\n')}`)
+    a.answer(turn, 'second answer')
+    assert.equal((await (await next).json()).choices[0].message.content, 'second answer')
+    assert.equal(b.sent().length, sentBefore, `account B opened no thread: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(`passing the request to account ${A}`)), b.logs.join('\n'))
+    for (const l of b.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over or continued on B: ${l}`)
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// The turn in flight ended by moving the conversation to a different thread:
+// it resumed the session by id, found the thread too old to hold anything
+// (THREAD_IDLE_MAX_MS), and opened a new thread with the history instead. The
+// record it writes back names that new thread, not the thread it held while
+// it ran. The request that waited follows the record as written back — the
+// account and the thread it names — not the thread it saw in use at arrival.
+test('a request that waited follows the record as the turn in flight wrote it back, not the thread it saw in use', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const clock = { ahead: 0 }
+  const a = account('account-a', store, { sessionBinding: 'any', now: () => Date.now() + clock.ahead })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    // The chat's first turn on A, then hours pass: a short request of the
+    // same session resuming it by id finds the thread too old to remember
+    // anything and opens a new thread with the history.
+    const first = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'first request' }] }, { sessionKey: SID })
+    const opening = await a.turnWith('first request')
+    a.answer(opening, 'first answer')
+    const reply = (await (await first).json()).choices[0].message
+    clock.ahead = 300 * 60 * 1000
+    const side = a.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [{ role: 'user', content: 'the same request as the client rewrote it' }, reply, { role: 'user', content: 'side question again' }],
+    }, { sessionKey: SID })
+    const sideTurn = await a.turnWith('side question again')
+    assert.notEqual(sideTurn.tid, opening.tid, `the turn in flight moved to a new thread: ${a.logs.join('\n')}`)
+    // The chat's next turn lands on the other account while that turn runs.
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    await until(() => b.sent().length || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
+    assert.equal(b.sent().length, 0, `nothing is written while the record is in use: ${b.logs.join('\n')}`)
+    const arrival = /is in use by a turn in flight \(thread ([0-9a-f]{8})\)/.exec(b.logs.join('\n'))?.[1]
+    assert.ok(arrival, `account B waited and named the thread it saw in use: ${b.logs.join('\n')}`)
+    // Nothing passes between that turn and the chat's next turn: the account
+    // it lands on is back on real time, so the new thread is not moved again
+    // on arrival and the record written back is the one it follows.
+    clock.ahead = 0
+    // The turn in flight ends and writes back the record naming its new thread.
+    a.answer(sideTurn, 'side answer')
+    await side
+    const record = store.peek(`sess:${sessionKeyScope()}:${SID}`)
+    assert.equal(record?.threadId, sideTurn.tid, `the record as written back names the new thread: ${a.logs.join('\n')}`)
+    // B follows the record as written back: the account it names, for the
+    // thread it names — the one the turn in flight opened, not the one B saw
+    // in use at arrival.
+    const passed = await until(() => b.logs.find((l) => l.includes('passing the request to account')), `account B to pass the request on: ${b.logs.join('\n')}`)
+    const forThread = /holds thread ([0-9a-f]{8})/.exec(passed)?.[1]
+    assert.equal(forThread, sideTurn.tid.slice(0, 8), `the record as written back decides: ${b.logs.join('\n')}`)
+    assert.notEqual(forThread, arrival, `not the thread seen in use at arrival: ${passed}`)
+    assert.ok(!b.logs.some((l) => l.includes('still in use after')), `the wait ended when the record was given back: ${b.logs.join('\n')}`)
+    assert.equal(b.sent().length, 0, `account B opened no thread: ${b.logs.join('\n')}`)
+    for (const l of b.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over on B: ${l}`)
+    // Where the holding account then continues is its own lookup: the chat's
+    // next turn does not carry the side turn's exchange, so the holding
+    // account's content match (the thread the conversation was on before the
+    // move) decides, exactly as it does on a tree without this wait. The wait
+    // decides only that the request goes there rather than starting over here.
+    const carried = await a.turnWith('second request')
+    a.answer(carried, 'second answer')
+    assert.equal((await (await next).json()).choices[0].message.content, 'second answer')
+    assert.equal(b.sent().length, 0, `account B opened no thread: ${b.logs.join('\n')}`)
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
 // Two requests of one conversation wait for the same record in use (the
 // conversation's main request and a retry of it, on two other accounts). When
 // the turn in flight ends, neither may open a thread of its own or hand the
 // history over as a work log: both are passed to the account the record names.
+// They ask different things, so each can be told apart, and what happens on
+// the holding account is recorded as the fake socket saw it.
+//
+// What the holding account does with the second of them is its own decision,
+// unchanged by this wait and the same on a tree without it (checked on
+// 52bdd20): the first turn takes the content record of its position, and the
+// second request no longer finds that record. So only the first is asserted to
+// run on the conversation's thread; the second is asserted to have been passed
+// there as well, and never to have opened a thread or written a work log on the
+// account it waited on.
 test('two requests waiting on one record both go to the account that holds it', { timeout: 90_000 }, async () => {
   const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
   const a = account('account-a', store, { sessionBinding: 'any' })
@@ -389,30 +589,37 @@ test('two requests waiting on one record both go to the account that holds it', 
   const c = account('account-c', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
   let answering
   const answeredServed = new Set()
-  // Answer every turn the holding account sends after the short request ends.
-  // A second copy of a request whose turn is still running is answered there
-  // the way any account answers it (pre-existing), so the loop answers turns
-  // until both requests are done.
+  const seen = []
+  const open = new Set()
+  // Answer every turn the holding account sends after the short request ends,
+  // one at a time. Each message is recorded with what was on the wire when it
+  // was sent, so the order of the two writes and whether they overlapped can be
+  // read back.
   const answerRest = () => {
     const served = a.sent().length
     answering = setInterval(() => {
       for (const { ws, m } of a.sent().slice(served)) {
         if (answeredServed.has(m)) continue
         answeredServed.add(m)
-        if (String(m.text || '').includes('second request')) ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'second answer' } })
+        const text = String(m.text || '')
+        const from = text.includes('from B') ? 'B' : text.includes('from C') ? 'C' : null
+        seen.push({ tid: m.thread_id, text, from, inFlight: open.size })
+        open.add(m.thread_id)
+        if (from) ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: `answer for ${from}` } })
         else {
           ws.emit({ type: 'thinking_delta', thread_id: m.thread_id, payload: { delta: 'calling load_skill for quickway' } })
           ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
         }
         ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+        open.delete(m.thread_id)
       }
     }, 20)
   }
   try {
     const { tid, reply, side, sideTurn } = await sideTurnInFlight(a)
-    const next = chatNext(reply)
-    const onB = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: next }, { sessionKey: SID })
-    const onC = c.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: next }, { sessionKey: SID })
+    const upTo = chatNext(reply).slice(0, -1)
+    const onB = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [...upTo, { role: 'user', content: 'second request from B' }] }, { sessionKey: SID })
+    const onC = c.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [...upTo, { role: 'user', content: 'second request from C' }] }, { sessionKey: SID })
     await until(() => b.logs.some((l) => l.includes(WAITING)) && c.logs.some((l) => l.includes(WAITING)), 'both accounts to wait')
     assert.equal(b.sent().length, 0, `B writes nothing while waiting: ${b.logs.join('\n')}`)
     assert.equal(c.sent().length, 0, `C writes nothing while waiting: ${c.logs.join('\n')}`)
@@ -421,16 +628,25 @@ test('two requests waiting on one record both go to the account that holds it', 
     a.answer(sideTurn, 'side answer')
     await side
     const [resB, resC] = await Promise.all([onB, onC])
-    assert.equal((await resB.json()).choices[0].message.content, 'second answer')
-    assert.equal((await resC.json()).choices[0].message.content, 'second answer')
-    assert.equal(b.sent().length, 0, 'B opened no thread')
-    assert.equal(c.sent().length, 0, 'C opened no thread')
+    assert.equal(resB.status, 200, `B was answered: ${b.logs.join('\n')}`)
+    assert.equal(resC.status, 200, `C was answered: ${c.logs.join('\n')}`)
+    assert.equal((await resB.json()).choices[0].message.content, 'answer for B')
+    assert.equal((await resC.json()).choices[0].message.content, 'answer for C')
+    assert.equal(b.sent().length, 0, `B opened no thread: ${b.logs.join('\n')}`)
+    assert.equal(c.sent().length, 0, `C opened no thread: ${c.logs.join('\n')}`)
     for (const acc of [b, c]) {
       for (const l of acc.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over on ${acc === b ? 'B' : 'C'}: ${l}`)
       assert.ok(acc.logs.some((l) => l.includes(`passing the request to account ${A}`)), acc.logs.join('\n'))
+      assert.ok(!acc.logs.some((l) => l.includes('429')), `no 429 on ${acc === b ? 'B' : 'C'}: ${acc.logs.join('\n')}`)
     }
-    const asked = a.sent().slice(served).map(({ m }) => m)
-    assert.ok(asked.some((m) => m.thread_id === tid && String(m.text || '').includes('second request')), `the first of the two runs on the conversation's thread: ${a.logs.join('\n')}`)
+    const writes = seen.filter((w) => w.text.includes('from B') || w.text.includes('from C'))
+    const forB = writes.find((w) => w.text.includes('from B'))
+    const forC = writes.find((w) => w.text.includes('from C'))
+    assert.ok(forB, `B's request reached the holding account: ${a.logs.join('\n')}`)
+    assert.ok(forC, `C's request reached the holding account: ${a.logs.join('\n')}`)
+    assert.equal(forB.tid, tid, `B's request runs on the conversation's thread: ${a.logs.join('\n')}`)
+    assert.equal(writes.length, 2, `both requests were sent once: ${JSON.stringify(writes)}`)
+    for (const w of writes) assert.equal(w.inFlight, 0, `the second write did not overlap the first: ${JSON.stringify(writes)}`)
   } finally {
     clearInterval(answering)
     await a.bridge.close().catch(() => {})
