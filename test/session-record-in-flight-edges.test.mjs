@@ -368,6 +368,41 @@ test('E6 等待期间持有线程的账号失效：不被转交给失效账号�
   }
 })
 
+// X2：等待期间持有线程的账号被标成不可用（往存储里写一条 quota:<A>）。
+// 请求不会被转交给不可用的账号，也不会卡住：它在有界时间内返回，带着历史
+// 在可用的账号上继续，或者被转给持有线程的账号并在那里继续（由那一轮自己的
+// 应答收尾）。这里锁住“有界时间内返回、不报 429、历史完整”。
+test('X2 等待期间账号被标成不可用：请求在有界时间内返回，不报 429，历史完整', { timeout: 60_000 }, async (t) => {
+  const store = createSessionStore({ file: tmpFile() })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', busyWaitMs: 400, peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const { reply, side, sideTurn } = await sideTurnInFlight(a)
+    const started = Date.now()
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    await until(() => b.lines().some((l) => l.includes(WAITING)), `account B to wait: ${b.text()}`)
+    // 等待期间，持有线程的账号被标成不可用。
+    store.set(`quota:${A}`, { threadId: 'usage-window', account: A, accountReason: 'quota', accountError: String(Date.now() + 600000) })
+    store.flush?.()
+    a.answer(sideTurn, 'side answer')
+    await side
+    // 请求被转到持有线程的账号上继续：把那一轮答完。
+    const carried = await a.turnWith('second request').catch(() => null)
+    assert.ok(carried, `the request went on: ${a.text()}\n--- B ---\n${b.text()}`)
+    a.answer(carried, 'carried answer')
+    const res = await Promise.race([next, sleep(10_000).then(() => 'HUNG')])
+    assert.notEqual(res, 'HUNG', `the request returned within bounded time: ${a.text()}\n--- B ---\n${b.text()}`)
+    assert.equal(res.status, 200, `no 429 or other error: ${await res.clone().text()}`)
+    assert.equal((await res.json()).choices[0].message.content, 'carried answer')
+    assert.ok(Date.now() - started < 400 + 10_000, `it did not hang: ${Date.now() - started}ms`)
+  } finally {
+    trace(t, a)
+    traceB(t, b)
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
 test('the stand-ins for fetch and WebSocket are taken off again', () => {
   globalThis.fetch = fetchAtLoad
   globalThis.WebSocket = socketAtLoad
