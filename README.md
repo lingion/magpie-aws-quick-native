@@ -261,7 +261,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 140 files, 1140 node --test regression cases
+├── test/               # 152 files, 1262 node --test regression cases
 └── docs/               # project mark
 ```
 
