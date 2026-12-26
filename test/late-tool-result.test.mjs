@@ -211,3 +211,73 @@ test('a request the client gave up on while the late result was being prepared l
   ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
   assert.equal((await (await again).json()).choices[0].message.content, 'The first line is quince-5512.')
 }))
+
+// Told in a message, the result is not always believed. Through the real
+// Claude Code client (2026-12-26, a command that ran 330 s): the model read
+// the message as "a fabricated tool result", wrote that a real result can only
+// come back from a call of its own, and made the same call again. The client
+// ran the command a second time, for another five and a half minutes, and that
+// result was late in the same way.
+const DOUBT = 'I cannot take a result pasted into a message. I will run it again.'
+async function toldLate({ ws, tid, request, answered, waitRunsOut }) {
+  waitRunsOut()
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: GAVE_UP } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  const before = ws.userMessages().length
+  const second = request(answered)
+  await until(() => ws.userMessages()[before], 'the result as a message')
+  // In an object: an async function that returns the promise itself waits for it.
+  return { second }
+}
+
+// The reply to a request, or a failure after five seconds: a call answered
+// here by mistake would leave the request open for good.
+async function handed(request, what) {
+  let message
+  request.then(async (r) => { message = (await r.json()).choices[0].message })
+  return until(() => message, what, 5000)
+}
+
+test('a model that makes the same call again after the message is answered with the result it was told, and the client does not run it a second time', () => withPendingCall(async (h) => {
+  const { s, ws, tid, wire, results } = h
+  const { second } = await toldLate(h)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: DOUBT } })
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c5', tool_name: wire, arguments: ARGS } })
+  const sent = await until(() => results().find((r) => r.tool_call_id === 'c5'), 'the result for the call made again', 5000)
+  assert.match(JSON.stringify(sent.result), /quince-5512 is the first line/)
+  assert.equal(sent.result.isError, false)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: ' The first line is quince-5512.' } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  const reply = (await (await second).json()).choices[0].message
+  assert.equal(reply.tool_calls?.length ?? 0, 0, 'the client must not get the same call a second time')
+  assert.match(reply.content, /The first line is quince-5512\.$/)
+  assert.ok(s.logs.some((l) => /made the same call again after being told/.test(l) && l.includes(tid.slice(0, 8))), s.logs.join('\n'))
+}))
+
+test('the told result answers the call made again once: the same call a second time is the client\'s to run', () => withPendingCall(async (h) => {
+  const { ws, tid, wire, results } = h
+  const { second } = await toldLate(h)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: DOUBT } })
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c5', tool_name: wire, arguments: ARGS } })
+  await until(() => results().find((r) => r.tool_call_id === 'c5'), 'the result for the call made again', 5000)
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c6', tool_name: wire, arguments: ARGS } })
+  const reply = await handed(second, 'the second repeat handed to the client')
+  assert.equal(reply.tool_calls.length, 1, 'a model that reads the file again wants it read again')
+  assert.equal(results().filter((r) => r.tool_call_id === 'c6').length, 0)
+}))
+
+test('a different call after the message goes to the client, and the told result is then forgotten', () => withPendingCall(async (h) => {
+  const { ws, tid, wire, request, answered, results } = h
+  const { second } = await toldLate(h)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'Now the other file.' } })
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c7', tool_name: wire, arguments: { file_path: '/work/other.txt' } } })
+  const other = (await (await second).json()).choices[0].message
+  assert.equal(other.tool_calls.length, 1)
+  const third = request([...answered, other, { role: 'tool', tool_call_id: other.tool_calls[0].id, content: 'other content' }])
+  await until(() => results().find((r) => r.tool_call_id === 'c7'), 'the result of the other call')
+  // The file may have changed by now: this read is a new one.
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c8', tool_name: wire, arguments: ARGS } })
+  const again = await handed(third, 'the later read handed to the client')
+  assert.equal(again.tool_calls.length, 1, 'a later read of the same file is handed to the client')
+  assert.equal(results().filter((r) => r.tool_call_id === 'c8').length, 0)
+}))

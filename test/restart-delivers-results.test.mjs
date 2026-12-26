@@ -286,3 +286,26 @@ for (const [type, delta] of [
   test(`a result Quick refused is sent again after a cancel: ${type} ${delta}`, { timeout: 20_000 },
     cancelled(type, delta, (text) => assert.match(text, /RESULT-NINE/)))
 }
+
+// The message is not always believed either. Through the real Claude Code
+// client (2026-12-26) the model called it "a claimed tool result pasted into a
+// user message", and made the same call again to get a result of its own: the
+// client ran a command of five and a half minutes a second time.
+test('a model that makes the same call again after the message is answered with the output it was told', { timeout: 20_000 }, scene(async (s) => {
+  const { reply, next, socket } = await s.callThenRestart()
+  const pending = s.request(next, [...start, reply, ...results(reply)])
+  const ws = await socket()
+  await until(() => ws.of('user_message')[0], 'the delivery')
+  const thread_id = ws.of('session_connect')[0].payload.session_id
+  const name = /[\w-]*quickway[\w-]*shell/i.exec(JSON.stringify(ws.frames))?.[0] ?? 'shell'
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: 'I only take a result from a call of my own.' } })
+  ws.emit({ type: 'tool_call', thread_id, payload: { tool_call_id: 'again-0', tool_name: name, arguments: { step: 0 } } })
+  const sent = await until(() => ws.of('tool_result').find((f) => f.payload.tool_call_id === 'again-0'), 'the result for the call made again', 5000)
+  assert.match(JSON.stringify(sent.payload.result), /output-0/)
+  ws.emit({ type: 'text_delta', thread_id, payload: { delta: ' It printed output-0.' } })
+  ws.emit({ type: 'message_complete', thread_id, payload: {} })
+  const message = (await (await pending).json()).choices[0].message
+  assert.equal(message.tool_calls?.length ?? 0, 0, 'the client must not get the same call a second time')
+  assert.match(message.content, /It printed output-0\.$/)
+  assert.ok(s.logs.some((l) => /made the same call again after being told/.test(l)), s.logs.join('\n'))
+}))
