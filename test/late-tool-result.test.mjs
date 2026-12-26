@@ -29,7 +29,7 @@ const GAVE_UP = 'The read failed with a 500 error (SNCS outpost invoke error).'
 // One conversation whose first turn ended with a call to Read.
 async function withPendingCall(run) {
   const clock = { ahead: 0 }
-  const s = harness(`late-${Math.random()}`, createSessionStore(), { now: () => Date.now() + clock.ahead })
+  const s = harness(`late-${Math.random()}`, createSessionStore(), { now: () => { clock.read?.(); return Date.now() + clock.ahead } })
   // Quick's wait for the call runs out: six minutes pass with no result.
   const waitRunsOut = () => { clock.ahead += 6 * 60 * 1000 }
   const request = (messages) => s.bridge.handle({ model: 'smart', stream: false, tools: [tool('Read')], messages, ...options }, options)
@@ -47,7 +47,7 @@ async function withPendingCall(run) {
     assert.equal(reply.tool_calls.length, 1)
     const answered = [...ask, reply, { role: 'tool', tool_call_id: reply.tool_calls[0].id, content: OUTPUT }]
     const results = () => ws.frames.filter((f) => f.type === 'tool_result').map((f) => f.payload)
-    await run({ s, ws, tid, wire, request, answered, results, waitRunsOut })
+    await run({ s, ws, tid, wire, request, answered, results, waitRunsOut, clock })
   } finally {
     await s.bridge.close()
     s.restore()
@@ -159,4 +159,55 @@ test('a result that arrives in time is still sent as a tool result', () => withP
   ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'The first line is quince-5512.' } })
   ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
   assert.equal((await (await second).json()).choices[0].message.content, 'The first line is quince-5512.')
+}))
+
+test('a repeated call with nothing written before it shows the same thing: the late result answers it', () => withPendingCall(async ({ s, ws, tid, wire, request, answered, results, waitRunsOut }) => {
+  // Quick gave up and the model called again without a word first.
+  waitRunsOut()
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c2', tool_name: wire, arguments: ARGS } })
+  const second = request(answered)
+  const sent = await until(() => results().find((r) => r.tool_call_id === 'c2'), 'the result for the repeated call', 5000)
+  assert.match(JSON.stringify(sent.result), /quince-5512 is the first line/)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'The first line is quince-5512.' } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  const reply = (await (await second).json()).choices[0].message
+  assert.equal(reply.tool_calls?.length ?? 0, 0, 'the client must not get the same call a second time')
+  assert.equal(reply.content, 'The first line is quince-5512.')
+  assert.equal(results().filter((r) => r.tool_call_id === 'c1').length, 0, 'nothing is sent for the call Quick gave up on')
+  assert.ok(s.logs.some((l) => /stopped waiting/.test(l) && l.includes(tid.slice(0, 8))), s.logs.join('\n'))
+}))
+
+test('a turn that ended long after the call with nothing written is not waiting either: the thread is told in a message', () => withPendingCall(async ({ ws, tid, request, answered, results, waitRunsOut }) => {
+  waitRunsOut()
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  const before = ws.userMessages().length
+  const second = request(answered)
+  const told = await until(() => ws.userMessages()[before], 'the result as a message', 5000)
+  assert.match(told.text, /quince-5512 is the first line/)
+  assert.equal(results().length, 0, 'no tool_result goes to a call Quick no longer waits for')
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'The first line is quince-5512.' } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  assert.equal((await (await second).json()).choices[0].message.content, 'The first line is quince-5512.')
+}))
+
+test('a request the client gave up on while the late result was being prepared loses nothing: the next one still delivers it', () => withPendingCall(async ({ s, ws, tid, wire, request, answered, results, waitRunsOut, clock }) => {
+  waitRunsOut()
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: `${GAVE_UP} Let me try again.` } })
+  ws.emit({ type: 'tool_call', thread_id: tid, payload: { tool_call_id: 'c2', tool_name: wire, arguments: ARGS } })
+  // The client goes away at the moment the bridge works out what became of
+  // the call (the clock is read there for the age of the result).
+  const gone = new AbortController()
+  clock.read = () => { if (/lateResults/.test(new Error('where').stack)) gone.abort() }
+  const body = { model: 'smart', stream: false, tools: [tool('Read')], messages: answered, ...options }
+  const dropped = await s.bridge.handle(body, { ...options, signal: gone.signal }).then((r) => r, (e) => e)
+  clock.read = null
+  assert.ok(gone.signal.aborted, 'the request was given up on at the point this test is about')
+  assert.ok(dropped instanceof Error || dropped.status >= 400 || dropped.status === 200, 'the dropped request settles')
+  assert.equal(results().length, 0, 'the dropped request sent nothing')
+  const again = request(answered)
+  const sent = await until(() => results().find((r) => r.tool_call_id === 'c2'), 'the result for the repeated call, from the next request', 5000)
+  assert.match(JSON.stringify(sent.result), /quince-5512 is the first line/)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'The first line is quince-5512.' } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  assert.equal((await (await again).json()).choices[0].message.content, 'The first line is quince-5512.')
 }))
