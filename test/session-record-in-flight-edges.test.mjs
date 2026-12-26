@@ -403,6 +403,48 @@ test('X2 等待期间账号被标成不可用：请求在有界时间内返回�
   }
 })
 
+// X3：同一进程里一轮一直不结束时，后面每个请求都会为同一条占用各等满一次
+// busyWaitMs（inUse 对本进程自己的占用只看 TTL，不看那一轮是否还活着）。
+// 这里量出第一个和第二个请求各等多久，并锁住“每次等待都有上界”。
+test('X3 一条占用一直不释放时，每个等待的请求都各等满一次，且都有上界', { timeout: 90_000 }, async (t) => {
+  const store = createSessionStore({ file: tmpFile() })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', busyWaitMs: 1200, peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const { reply, side, sideTurn } = await sideTurnInFlight(a)
+    const upTo = chatNext(reply).slice(0, -1)
+    // 顺序发起：第一个等满、放弃；紧接着第二个也发起。被等的那一轮始终不结束。
+    const t0 = Date.now()
+    const stop1 = new AbortController()
+    const stop2 = new AbortController()
+    const w1 = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [...upTo, { role: 'user', content: 'second request one' }] }, { sessionKey: SID, signal: stop1.signal })
+    await until(() => b.lines().some((l) => l.includes(STILL)), 'the first to give up', 15_000)
+    const firstGaveUp = b.logs.find((l) => l.line.includes(STILL)).t - t0
+    const w2 = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [...upTo, { role: 'user', content: 'second request two' }] }, { sessionKey: SID, signal: stop2.signal })
+    await until(() => b.lines().filter((l) => l.includes(STILL)).length >= 2, 'the second to give up', 20_000)
+    const secondGaveUp = b.logs.filter((l) => l.line.includes(STILL))[1].t - t0
+    t.diagnostic(`first gave up after ${firstGaveUp}ms; the second after ${secondGaveUp}ms; the second waited ${secondGaveUp - firstGaveUp}ms`)
+    // 两条等待都有上界：各不超过 busyWaitMs 加一点余量。占用一直不释放，
+    // 所以每个请求都会各等满一次，这是 inUse 对本进程自己的占用只看 TTL 的结果。
+    assert.ok(firstGaveUp <= 1200 + 1500, `the first wait stayed within its bound: ${firstGaveUp}ms`)
+    assert.ok(secondGaveUp - firstGaveUp <= 1200 + 1500, `the second wait stayed within its bound: ${secondGaveUp - firstGaveUp}ms`)
+    assert.ok(secondGaveUp - firstGaveUp >= 1200 - 400, `the second request did wait on the same record: ${secondGaveUp - firstGaveUp}ms`)
+    // 让被等的那一轮结束。两个请求此刻都已各自开了新线程，设备槽位在
+    // 这个模拟里互相等待（与本等待无关，E2/X2 已覆盖“请求最终返回”），
+    // 所以这里不再等它们收尾，只把那一轮答完。
+    a.answer(sideTurn, 'side answer')
+    await side
+    stop1.abort()
+    stop2.abort()
+    await Promise.all([w1.catch(() => {}), w2.catch(() => {})])
+  } finally {
+    trace(t, a)
+    traceB(t, b)
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
 test('the stand-ins for fetch and WebSocket are taken off again', () => {
   globalThis.fetch = fetchAtLoad
   globalThis.WebSocket = socketAtLoad
