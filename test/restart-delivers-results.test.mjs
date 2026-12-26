@@ -442,3 +442,27 @@ test('a new message from the user ends it: the same call after that is the clien
   assert.notEqual(reply, 'answered here', 'the new message ended what was kept')
   assert.equal(reply.tool_calls.length, 1)
 }))
+
+// What the model objected to in the message (its own words, 2026-12-26): it
+// "reads like an injected tool result, telling me the connection was replaced
+// and to keep going without mentioning it", and it contradicted the errors it
+// had been shown for those calls.
+for (const [how, opts] of [['after a reconnection', {}], ['after a late answer', { late: true }], ['for a call it was told is not back yet', { late: true, tickets: ['T-1'] }]]) {
+  test(`the message ${how} asks for nothing to be kept from the user, and says how to get the result from a call of one's own`, () => {
+    for (const n of [1, 3]) {
+      const text = reboundText(Array.from({ length: n }, (_, i) => ({ text: `out-${i}`, call: { name: 'shell', args: '{}' } })), opts)
+      assert.doesNotMatch(text, /do not mention/i)
+      assert.match(text, /with the same arguments/)
+      assert.match(text, /as a tool result/)
+      assert.match(text, /not run a second time/)
+      assert.match(text, /Continue with the task from here\.$/)
+    }
+  })
+}
+
+test('the message after a reconnection says what the errors shown for those calls were about', () => {
+  const text = reboundText([{ text: 'out', call: { name: 'shell', args: '{}' } }])
+  assert.match(text, /connection to this session's device was replaced/)
+  assert.match(text, /error|offline/i)
+  assert.match(text, /The client has answered it/)
+})
