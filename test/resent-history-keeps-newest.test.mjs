@@ -11,7 +11,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
-import { frameBytes, UPSTREAM_TEXT_LIMIT } from '../lib/translate.mjs'
+import { frameBytes, UPSTREAM_TEXT_LIMIT, escapedBytes } from '../lib/translate.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, what, ms = 20_000) {
@@ -153,5 +153,115 @@ test('the re-asked last message keeps its closing question and its frame stays u
     clearInterval(keep)
     globalThis.fetch = realFetch
     globalThis.WebSocket = realSocket
+  }
+})
+
+// The other two places that put the user's newest words into a frame cut them
+// with capText too (head only, raw bytes): the new question that arrives in
+// the same request as a turn's tool results (lib/native.mjs, "the new question
+// after its tool results"), and an ordinary follow-up on a thread whose last
+// turn is over. Both lost the question a pasted log ends with, and both were
+// sized on raw bytes, so a message of quotes and backslashes was over the
+// frame once escaped.
+//
+// Locks: the turn that carries the user's newest message is under
+// UPSTREAM_TEXT_LIMIT as frameBytes counts it, and the message keeps both its
+// opening and its closing question.
+const newestHead = 'NEWEST-HEAD-6021'
+const newestTail = 'NEWEST-TAIL-3388 and what does it mean?'
+const longNewest = `${newestHead}\n${Array.from({ length: 420 }, (_, i) => logLine(i)).join('')}${newestTail}`
+const sys = { role: 'system', content: 'You are a test client.' }
+
+// One bridge on a fake socket, the way test/helpers/quick-harness.mjs builds
+// one, but with the putOutpost registration read back so the test can name
+// the device's tool.
+function newBridge() {
+  FakeSocket.open = []
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  let wire = ''
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init?.body ?? '{}')
+    if (body.eventType === 'putOutpost') {
+      const o = body.eventBody.putOutpost
+      wire = `${o.name.replace(' ', '_')}_${o.capabilities[0].tools[0].name}`
+    }
+    return { status: 200 }
+  }
+  globalThis.WebSocket = FakeSocket
+  const logs = []
+  const sessions = createSessionStore()
+  const bridge = createNativeBridge({
+    backend: { session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) },
+    sessions,
+    identity: 'test',
+    log: (l) => logs.push(l),
+  })
+  const keep = setInterval(() => {}, 1000)
+  const over = new AbortController()
+  const ask = (messages, key) => bridge.handle({
+    model: 'smart', stream: false, tools: [tool('Read')], messages,
+  }, { sessionKey: key, signal: over.signal })
+  const ev = (x, type, payload = {}) => x.ws.emit({ type, thread_id: x.m.thread_id, payload })
+  const answer = (x, delta) => { ev(x, 'text_delta', { delta }); ev(x, 'message_complete') }
+  const sent = () => FakeSocket.open.flatMap((ws) => ws.userMessages().map((m) => ({ ws, m })))
+  const nth = (n) => until(() => sent()[n - 1], `message ${n}`)
+  const done = async () => {
+    over.abort()
+    await bridge.close().catch(() => {})
+    clearInterval(keep)
+    globalThis.fetch = realFetch
+    globalThis.WebSocket = realSocket
+  }
+  return { bridge, logs, ask, ev, answer, sent, nth, wire: () => wire, done }
+}
+
+test('the new question that arrives with tool results keeps its closing question and its frame stays under the limit', { timeout: 60_000 }, async () => {
+  const h = newBridge()
+  try {
+    const first = h.ask([sys, { role: 'user', content: 'read the log' }], 'sess-new-question')
+    const primed = await h.nth(1)
+    h.answer(primed, 'calling load_skill')
+    const x = await h.nth(2)
+    h.ev(x, 'tool_call', { tool_call_id: 'c1', tool_name: h.wire(), arguments: {} })
+    const reply = (await (await first).json()).choices[0].message
+    // The result and a long new question in the same request.
+    const second = h.ask([sys, { role: 'user', content: 'read the log' }, reply, { role: 'tool', tool_call_id: 'c1', content: 'file text' }, { role: 'user', content: longNewest }], 'sess-new-question')
+    await until(() => x.ws.frames.some((f) => f.type === 'tool_result'), 'the tool result')
+    // The old turn ends on its own, then the new question is a turn of its own.
+    await sleep(20)
+    h.answer(x, 'the log says the parser broke')
+    const asked = await until(() => h.sent().slice(2)[0], 'the new question turn')
+    const frameNow = frameBytes(asked.m.thread_id, asked.m)
+    assert.ok(frameNow <= UPSTREAM_TEXT_LIMIT, `the new-question frame is ${frameNow} bytes against a limit of ${UPSTREAM_TEXT_LIMIT}`)
+    assert.ok(String(asked.m.text).includes(newestTail), `the closing question was cut out of the new-question turn: ${String(asked.m.text).slice(-400)}`)
+    assert.ok(String(asked.m.text).includes(newestHead), `the opening of the new question was cut: ${String(asked.m.text).slice(0, 200)}`)
+    h.answer(asked, 'the parser broke')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.done()
+  }
+})
+
+test('a long follow-up keeps its closing question and its frame stays under the limit', { timeout: 60_000 }, async () => {
+  const h = newBridge()
+  try {
+    const first = h.ask([sys, { role: 'user', content: 'read the log' }], 'sess-follow-up')
+    const primed = await h.nth(1)
+    h.answer(primed, 'calling load_skill')
+    const x = await h.nth(2)
+    h.answer(x, 'the log is short')
+    await first
+    // A follow-up on the thread whose last turn is over.
+    const second = h.ask([sys, { role: 'user', content: 'read the log' }, { role: 'assistant', content: 'the log is short' }, { role: 'user', content: longNewest }], 'sess-follow-up')
+    const asked = await until(() => h.sent().slice(2)[0], 'the follow-up turn')
+    const frameNow = frameBytes(asked.m.thread_id, asked.m)
+    assert.ok(frameNow <= UPSTREAM_TEXT_LIMIT, `the follow-up frame is ${frameNow} bytes against a limit of ${UPSTREAM_TEXT_LIMIT}`)
+    assert.ok(String(asked.m.text).includes(newestTail), `the closing question was cut out of the follow-up: ${String(asked.m.text).slice(-400)}`)
+    assert.ok(String(asked.m.text).includes(newestHead), `the opening of the follow-up was cut: ${String(asked.m.text).slice(0, 200)}`)
+    h.answer(asked, 'the parser broke')
+    assert.equal((await second).status, 200)
+  } finally {
+    await h.done()
   }
 })
