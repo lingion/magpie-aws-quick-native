@@ -247,6 +247,42 @@ test('the wait ends by itself when the turn in flight does not', { timeout: 90_0
   }
 })
 
+// A brand-new subagent of the client session shares its session id and has
+// tools, but none of the main conversation's history. The main turn's record
+// says nothing about this request, so it must not wait for that turn on
+// either account: waiting would stall every subagent of a session for as long
+// as its main turn runs (the failure the busy-device wait once caused).
+test('a new subagent of the same client session does not wait for the main turn', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  const subagent = [{ role: 'user', content: 'subagent: list the files in this folder' }]
+  const before = Date.now()
+  try {
+    const { side, sideTurn } = await sideTurnInFlight(a)
+    // On the other account, where the gateway sends a request of this session.
+    const onB = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: subagent }, { sessionKey: SID })
+    const turnB = await b.turnWith('subagent: list the files')
+    assert.ok(Date.now() - before < 5_000, 'the subagent on account B wrote at once')
+    assert.ok(![...a.logs, ...b.logs].some((l) => l.includes(WAITING)), `nobody waited for the main turn: ${[...a.logs, ...b.logs].join('\n')}`)
+    b.answer(turnB, 'subagent answer')
+    assert.equal((await (await onB).json()).choices[0].message.content, 'subagent answer')
+    // On the account that holds the main turn.
+    const onA = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: subagent }, { sessionKey: SID })
+    const turnA = await a.turnWith('subagent: list the files')
+    assert.ok(Date.now() - before < 5_000, 'the subagent on account A wrote at once')
+    assert.ok(![...a.logs, ...b.logs].some((l) => l.includes(WAITING)), `nobody waited for the main turn: ${[...a.logs, ...b.logs].join('\n')}`)
+    a.answer(turnA, 'subagent answer')
+    assert.equal((await (await onA).json()).choices[0].message.content, 'subagent answer')
+    // The main turn was still unanswered throughout.
+    a.answer(sideTurn, 'side answer')
+    await side
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
 test('a record that cannot be this request\'s makes nobody wait', { timeout: 90_000 }, async () => {
   const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
   // A background job of the client session (no tools) is being answered under
