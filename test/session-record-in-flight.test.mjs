@@ -26,7 +26,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createNativeBridge } from '../lib/native.mjs'
-import { accountFingerprint, createSessionStore, sessionKeyScope, sessionScopeFor, replyContent } from '../lib/sessions.mjs'
+import { accountFingerprint, createSessionStore, sessionKeyScope, sessionScopeFor, replyContent, isToollessRecord } from '../lib/sessions.mjs'
 
 const tick = () => new Promise((r) => { const t = setTimeout(r, 1); t.ref?.() })
 async function until(fn, what, ms = 20_000) {
@@ -432,12 +432,13 @@ test('a record that cannot be this request\'s makes nobody wait', { timeout: 90_
 })
 
 // A thread a background job without tools opened (what 0.2.0 left behind: the
-// chat was answered on the job's thread) is not this request's thread, however
-// well the session record under the session id fits its history. The job's own
-// record for that thread has no tools and an answer the chat never received,
-// so `startedElsewhere` says the thread began elsewhere, and a request of the
-// chat must not wait for a turn running on it either.
-test('a thread a background job opened makes nobody wait', { timeout: 90_000 }, async () => {
+// chat was answered on the job's thread) is not this request's thread. The
+// job's own record for that thread has no tools and an answer the chat never
+// received, so `startedElsewhere` says the thread began elsewhere, and the
+// record under the session id does not count as a record this request has
+// already matched: the chat's request does not reuse that thread. (This case
+// is answered at once; it does not reach the wait — the next one does.)
+test('a thread a background job opened is not reused by the chat\'s request', { timeout: 90_000 }, async () => {
   const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
   const a = account('account-a', store, { sessionBinding: 'any' })
   const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
@@ -482,6 +483,136 @@ test('a toolless record with the same reply text does not skip the wait', { time
     // tools) whose reply text equals the newest assistant message.
     const skB = `sess:${sessionScopeFor('account-b')}:${SID}`
     store.set(skB, { threadId: 'job-thread-b', account: 'account-b', toolNames: [], replyText: replyContent(reply), callIds: [], sid: SID })
+    const sentBefore = b.sent().length
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    await until(() => b.sent().length > sentBefore || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
+    assert.equal(b.sent().length, sentBefore, `nothing is written while the record is in use: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(WAITING)), `account B waited: ${b.logs.join('\n')}`)
+    a.answer(sideTurn, 'side answer')
+    await side
+    const turn = await a.turnWith('second request')
+    assert.equal(turn.tid, tid, `the request continues the conversation's thread: ${a.logs.join('\n')}`)
+    a.answer(turn, 'second answer')
+    assert.equal((await (await next).json()).choices[0].message.content, 'second answer')
+    assert.equal(b.sent().length, sentBefore, `account B opened no thread: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(`passing the request to account ${A}`)), b.logs.join('\n'))
+    for (const l of b.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over or continued on B: ${l}`)
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// The turn in flight took the record whose thread began as another
+// conversation (a background job without tools opened it, and the chat was
+// continued on it by mistake): `startedElsewhere` holds for that record, so it
+// is not this request's and waiting on it would hold the chat for minutes. The
+// request is answered at once on this account, in a thread of its own, with its
+// whole history and its newest message; it neither lands on the job's thread
+// nor fails.
+test('a record in use whose thread began as another conversation makes nobody wait', { timeout: 90_000 }, async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json')
+  const store = createSessionStore({ file })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  const gk = `sess:${sessionKeyScope()}:${SID}`
+  try {
+    const first = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'first request' }] }, { sessionKey: SID })
+    const opening = await a.turnWith('first request')
+    a.answer(opening, 'first answer')
+    const reply = (await (await first).json()).choices[0].message
+    const side = a.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [{ role: 'user', content: 'the same request as the client rewrote it' }, reply, { role: 'user', content: 'side question' }],
+    }, { sessionKey: SID })
+    const sideTurn = await a.turnWith('side question')
+    assert.equal(sideTurn.tid, opening.tid, `the short request runs on the chat's thread: ${a.logs.join('\n')}`)
+    // The job's own record for that thread, written by another host of the
+    // same store while the turn runs: a job without tools opened this thread
+    // (0.2.0 continued the chat on it), so `startedElsewhere` holds for it.
+    // Written through a second instance because this one would give the turn's
+    // record back when storing another record of the same thread.
+    const otherHost = createSessionStore({ file })
+    otherHost.set('job:probe', { threadId: opening.tid, account: A, toolNames: [], replyText: 'memories', callIds: [], sid: SID })
+    otherHost.flush()
+    otherHost.close?.()
+    // The chat's record for that thread is in use for the whole turn.
+    assert.ok(store.inUse(gk)?.threadId === sideTurn.tid, `the chat's record for that thread is in use: ${String(store.inUse(gk)?.threadId)}`)
+    assert.ok(store.findEntry((e, key) => key === 'job:probe')?.entry?.threadId === sideTurn.tid, 'the job\'s record is readable')
+    // The chat's next turn lands on the other account while that turn runs.
+    const before = Date.now()
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    const turn = await b.turnWith('second request')
+    assert.ok(Date.now() - before < 5_000, 'the request wrote at once, without waiting')
+    assert.ok(![...a.logs, ...b.logs].some((l) => l.includes(WAITING)), `nobody waits for a thread that began elsewhere: ${[...a.logs, ...b.logs].join('\n')}`)
+    assert.ok(!b.logs.some((l) => l.includes('passing the request to account')), `no redirect: ${b.logs.join('\n')}`)
+    assert.notEqual(turn.tid, sideTurn.tid, `not the job's thread: ${b.logs.join('\n')}`)
+    // The request's own history reached the backend whole: the first question,
+    // its answer and the new question, with the job's note.
+    for (const said of ['first request', 'first answer', 'second request']) assert.ok(turn.text.includes(said), `the backend got "${said}": ${turn.text}`)
+    b.answer(turn, 'second answer')
+    const res = await next
+    assert.equal(res.status, 200, `the request was answered: ${b.logs.join('\n')}`)
+    assert.equal((await res.json()).choices[0].message.content, 'second answer')
+    a.answer(sideTurn, 'side answer')
+    await side
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// A readable record of a background job that was given tools, whose reply text
+// happens to equal the newest assistant message, is not this request's record:
+// its thread is not in this request's history, and the job's own record for
+// that thread says the thread began as another conversation. It must not make
+// the record in use look readable, or the wait is skipped and the conversation
+// starts over on this account.
+test('a toolless thread\'s record with the same reply text and tools does not skip the wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const { tid, reply, side, sideTurn } = await sideTurnInFlight(a)
+    const skB = `sess:${sessionScopeFor('account-b')}:${SID}`
+    // The job opened the thread (its own record, without tools), and later a
+    // record with tools and the same reply text was written under the
+    // account's session key.
+    store.set('job:probe', { threadId: 'job-thread-b', account: 'account-b', toolNames: [], replyText: 'memories', callIds: [], sid: SID })
+    store.set(skB, { threadId: 'job-thread-b', account: 'account-b', toolNames: ['Read'], replyText: replyContent(reply), callIds: [], sid: SID })
+    assert.equal(store.findEntry((e) => isToollessRecord(e))?.entry?.threadId, 'job-thread-b', 'the job\'s own record for the thread is the toolless one')
+    const sentBefore = b.sent().length
+    const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
+    await until(() => b.sent().length > sentBefore || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
+    assert.equal(b.sent().length, sentBefore, `nothing is written while the record is in use: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(WAITING)), `account B waited: ${b.logs.join('\n')}`)
+    a.answer(sideTurn, 'side answer')
+    await side
+    const turn = await a.turnWith('second request')
+    assert.equal(turn.tid, tid, `the request continues the conversation's thread: ${a.logs.join('\n')}`)
+    a.answer(turn, 'second answer')
+    assert.equal((await (await next).json()).choices[0].message.content, 'second answer')
+    assert.equal(b.sent().length, sentBefore, `account B opened no thread: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(`passing the request to account ${A}`)), b.logs.join('\n'))
+    for (const l of b.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over or continued on B: ${l}`)
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
+// A readable record of a thread this request has never seen — another agent of
+// the client session wrote it — carries no anchor this history can place, and
+// an old record with no anchor is otherwise taken on trust. It is still not
+// this request's: it must not make the record in use look readable.
+test('a record of another thread, without an anchor this history has, does not skip the wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    const { tid, reply, side, sideTurn } = await sideTurnInFlight(a)
+    const skB = `sess:${sessionScopeFor('account-b')}:${SID}`
+    store.set(skB, { threadId: 'other-thread-b', account: 'account-b', toolNames: ['Read'], replyText: 'an answer of another conversation', callIds: [], sid: SID })
     const sentBefore = b.sent().length
     const next = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: chatNext(reply) }, { sessionKey: SID })
     await until(() => b.sent().length > sentBefore || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
@@ -577,11 +708,16 @@ test('a request that waited follows the record as the turn in flight wrote it ba
 //
 // What the holding account does with the second of them is its own decision,
 // unchanged by this wait and the same on a tree without it (checked on
-// 52bdd20): the first turn takes the content record of its position, and the
-// second request no longer finds that record. So only the first is asserted to
-// run on the conversation's thread; the second is asserted to have been passed
-// there as well, and never to have opened a thread or written a work log on the
-// account it waited on.
+// 52bdd20). Both requests end at the same position of the conversation, and
+// the first turn takes the content record of that position; by the time the
+// second one runs, its history does not hold what the first turn wrote, so it
+// is the other branch of that position, not a continuation: it starts a thread
+// of its own with its own history as a work log, which is the right thing to
+// do. Only the first is asserted to run on the conversation's thread; the
+// second is asserted to have been passed there as well, never to have opened a
+// thread or written a work log on the account it waited on, and to have
+// started exactly one thread of its own on the holding account, carrying its
+// own history and nothing of the first request's new turn.
 test('two requests waiting on one record both go to the account that holds it', { timeout: 90_000 }, async () => {
   const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
   const a = account('account-a', store, { sessionBinding: 'any' })
@@ -647,6 +783,22 @@ test('two requests waiting on one record both go to the account that holds it', 
     assert.equal(forB.tid, tid, `B's request runs on the conversation's thread: ${a.logs.join('\n')}`)
     assert.equal(writes.length, 2, `both requests were sent once: ${JSON.stringify(writes)}`)
     for (const w of writes) assert.equal(w.inFlight, 0, `the second write did not overlap the first: ${JSON.stringify(writes)}`)
+    // The second request's thread: not the conversation's, not any other
+    // conversation's of this file (the job's, the background job's), opened
+    // once, and carrying its own history and its own newest message.
+    const others = new Set([tid, 'job-thread', 'job-thread-b', 'other-thread-b', sideTurn.tid])
+    assert.notEqual(forC.tid, tid, `C's request does not run on the conversation's thread: ${a.logs.join('\n')}`)
+    assert.ok(!others.has(forC.tid), `C's request runs on a thread of its own: ${forC.tid}`)
+    assert.ok(forC.text.startsWith('Work log of our task so far'), `C's thread got its history: ${forC.text.slice(0, 120)}`)
+    for (const said of ['user: first request', 'first answer', 'My new message:\nsecond request from C']) assert.ok(forC.text.includes(said), `C's thread got "${said}": ${forC.text}`)
+    assert.ok(!forC.text.includes('second request from B'), `C's thread got nothing of B's turn: ${forC.text}`)
+    assert.ok(!writes.some((w) => w.tid === tid && w.text.includes('second request from C')), 'the conversation\'s thread got nothing of C\'s turn')
+    const opened = seen.filter((w) => w.tid === forC.tid)
+    assert.equal(opened.filter((w) => w.text.includes('load_skill')).length, 1, `C's thread was primed once: ${JSON.stringify(opened.map((w) => w.text.slice(0, 40)))}`)
+    assert.equal(new Set(seen.map((w) => w.tid)).size, 2, `the holding account opened no other thread: ${JSON.stringify(seen.map((w) => w.tid))}`)
+    assert.ok(!a.logs.some((l) => l.includes('429')), `no 429 on the holding account: ${a.logs.join('\n')}`)
+    assert.ok(!a.logs.some((l) => l.includes('is held by another session id')), `the holding account did not treat C as another conversation: ${a.logs.join('\n')}`)
+    assert.ok(!a.logs.some((l) => l.includes('left to the text path')), a.logs.join('\n'))
   } finally {
     clearInterval(answering)
     await a.bridge.close().catch(() => {})
