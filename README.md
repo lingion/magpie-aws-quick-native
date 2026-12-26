@@ -403,7 +403,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (1140 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (1262 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
