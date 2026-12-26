@@ -80,6 +80,7 @@ const scenario = (between, check, further) => async () => {
   FakeSocket.open = []
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
+  const realNow = Date.now
   globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
   globalThis.WebSocket = FakeSocket
   const keepAlive = setInterval(() => {}, 1000)
@@ -124,6 +125,7 @@ const scenario = (between, check, further) => async () => {
     }
   } finally {
     clearInterval(keepAlive)
+    Date.now = realNow
     globalThis.fetch = realFetch
     globalThis.WebSocket = realSocket
     rmSync(dir, { recursive: true, force: true })
@@ -186,6 +188,39 @@ test('a thread left alone for 280 minutes is still continued by the text path wi
     assert.equal(next.tid, opened.tid, 'the same thread carried on')
     assert.match(next.text, /do all three of them/)
     assert.ok(!/harbour ledger/.test(next.text), 'and nothing it already holds was sent again')
+  },
+))
+
+// The limit itself is the boundary: idle for exactly THREAD_IDLE_MAX_MS is
+// still continued (the comparison is >, not >=), and one second past it opens
+// a new thread with the history. The clock is frozen so that "exactly" is
+// exact: with a running clock the check always reads a few milliseconds more.
+test('a thread left alone for exactly 285 minutes is still continued by the text path', { timeout: 30_000 }, scenario(
+  ({ rewrite }) => {
+    const t = Date.now()
+    rewrite((row) => { if (Number.isFinite(row.turnAt)) row.turnAt = t - 285 * MINUTE; row.at = t - 285 * MINUTE })
+    Date.now = () => t
+  },
+  ({ opened, next }) => {
+    assert.equal(next.tid, opened.tid, 'the same thread carried on')
+    assert.match(next.text, /do all three of them/)
+    assert.ok(!/harbour ledger/.test(next.text), 'and nothing it already holds was sent again')
+  },
+))
+
+test('a thread left alone for 285 minutes and one second is not continued by the text path: the conversation goes to a new thread', { timeout: 30_000 }, scenario(
+  ({ rewrite }) => {
+    const t = Date.now()
+    rewrite((row) => { if (Number.isFinite(row.turnAt)) row.turnAt = t - (285 * MINUTE + 1000); row.at = t - (285 * MINUTE + 1000) })
+    Date.now = () => t
+  },
+  ({ opened, next, logs, rows }) => {
+    assert.notEqual(next.tid, opened.tid, 'the old thread was not continued')
+    assert.deepEqual(rows().filter((r) => r.threadId === opened.tid), [], 'and nothing on disk names it any longer')
+    assert.match(next.text, /harbour ledger/, 'what the user said before reached the new thread')
+    assert.match(next.text, /three things are left to do/, 'so did the answer the user is replying to')
+    assert.match(next.text, /do all three of them/, 'and the new message')
+    assert.ok(logs.some((l) => /idle/.test(l) && l.includes(opened.tid.slice(0, 8))), `the log says why the thread was left: ${logs.join(' | ')}`)
   },
 ))
 

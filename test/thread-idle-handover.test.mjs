@@ -81,7 +81,7 @@ function host(store, clock, { textPath } = {}) {
     backend,
     sessions: store,
     identity: IDENTITY,
-    now: () => Date.now() + clock.ahead,
+    now: () => clock.frozen ?? (Date.now() + clock.ahead),
     log: (l) => logs.push(l),
     ...(textPath ? { textPath } : {}),
   })
@@ -254,6 +254,58 @@ test('a thread left alone for 280 minutes is still continued with the new messag
     assert.ok(!next.primed, 'with no setup turn')
     assert.match(next.asked, /do all three of them/)
     assert.ok(!/harbour ledger/.test(next.asked), 'and nothing it already holds was sent again')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    restore()
+  }
+})
+
+// The limit itself is the boundary: idle for exactly THREAD_IDLE_MAX_MS is
+// still continued (the comparison is >, not >=), and one second past it opens
+// a new thread with the history. The clock is frozen so that "exactly" is
+// exact: with a running clock the check always reads a few milliseconds more.
+test('a thread left alone for exactly 285 minutes is still continued with the new message only', { timeout: 30_000 }, async () => {
+  const restore = world()
+  const clock = { ahead: 0, frozen: Date.now() }
+  const h = host(createSessionStore(), clock)
+  try {
+    const { tid, reply } = await firstTurn(h)
+    await h.bridge.close()
+    clock.frozen += 285 * MINUTE
+
+    const second = h.bridge.handle(followUp(reply), options)
+    const next = await serveNext(1)
+    assert.ok(await second, 'the request was served')
+
+    assert.equal(next.tid, tid, 'the same thread carried on')
+    assert.ok(!next.primed, 'with no setup turn')
+    assert.match(next.asked, /do all three of them/)
+    assert.ok(!/harbour ledger/.test(next.asked), 'and nothing it already holds was sent again')
+  } finally {
+    await h.bridge.close().catch(() => {})
+    restore()
+  }
+})
+
+test('a thread left alone for 285 minutes and one second is not continued: the conversation goes to a new thread with what came before', { timeout: 30_000 }, async () => {
+  const restore = world()
+  const clock = { ahead: 0, frozen: Date.now() }
+  const h = host(createSessionStore(), clock)
+  try {
+    const { tid, reply } = await firstTurn(h)
+    await h.bridge.close()
+    clock.frozen += 285 * MINUTE + 1000
+
+    const second = h.bridge.handle(followUp(reply), options)
+    const next = await serveNext(1)
+    assert.ok(await second, 'the request was served')
+
+    assert.notEqual(next.tid, tid, 'the old thread was not continued')
+    assert.ok(next.primed, 'the new thread was set up like any new thread')
+    assert.match(next.asked, /harbour ledger/, 'what the user said before reached the new thread')
+    assert.match(next.asked, /three things are left to do/, 'so did the answer the user is replying to')
+    assert.match(next.asked, /do all three of them/, 'and the new message')
+    assert.ok(h.logs.some((l) => /not resuming/.test(l) && /idle/.test(l) && l.includes(tid.slice(0, 8))), `the log says why the thread was left: ${h.logs.join(' | ')}`)
   } finally {
     await h.bridge.close().catch(() => {})
     restore()
