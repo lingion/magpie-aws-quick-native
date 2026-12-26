@@ -283,6 +283,82 @@ test('a new subagent of the same client session does not wait for the main turn'
   }
 })
 
+// A conversation that started on one account and moved to another leaves the
+// first account's content records behind. The request that lands on that first
+// account while the session record is in use finds those records readable, so
+// it must still wait: they are a prefix of a thread the conversation has left,
+// and continuing it (or starting over beside it) is the failure this file is
+// about. After the turn in flight ends the request goes to the account the
+// record names, on that account's thread.
+test('an older content record on this account does not skip the wait', { timeout: 90_000 }, async () => {
+  const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
+  const a = account('account-a', store, { sessionBinding: 'any' })
+  const b = account('account-b', store, { sessionBinding: 'any', peer: (who) => (who === A ? a.bridge : null) })
+  try {
+    // The conversation is served on account B first: B's own thread and its
+    // content records.
+    const first = b.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [{ role: 'user', content: 'first request' }] }, { sessionKey: SID })
+    const opening = await b.turnWith('first request')
+    b.answer(opening, 'first answer')
+    const reply = (await (await first).json()).choices[0].message
+    assert.equal(reply.content, 'first answer')
+    // The gateway moves the session to account A, which has no such thread:
+    // the history is carried over there and A's thread gets it.
+    const moved = [
+      { role: 'user', content: 'first request' }, reply, { role: 'user', content: 'second request' },
+    ]
+    const second = a.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: moved }, { sessionKey: SID })
+    const secondTurn = await a.turnWith('second request')
+    assert.notEqual(secondTurn.tid, opening.tid, 'account A opened a thread of its own')
+    assert.ok(a.logs.some((l) => l.includes('is held by another account')), `the move was recognised: ${a.logs.join('\n')}`)
+    a.answer(secondTurn, 'second answer')
+    const secondReply = (await (await second).json()).choices[0].message
+    // One more turn on A, so A's record is the newest state of the session.
+    const third = a.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [...moved, secondReply, { role: 'user', content: 'third request' }],
+    }, { sessionKey: SID })
+    const thirdTurn = await a.turnWith('third request')
+    assert.equal(thirdTurn.tid, secondTurn.tid, 'the third turn continues A\'s thread')
+    a.answer(thirdTurn, 'third answer')
+    const thirdReply = (await (await third).json()).choices[0].message
+    // A short request of the same session, resumed by session id on A, is
+    // still being answered: A's record is in use for that whole turn.
+    const side = a.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [{ role: 'user', content: 'third request as the client rewrote it' }, thirdReply, { role: 'user', content: 'side question' }],
+    }, { sessionKey: SID })
+    const sideTurn = await a.turnWith('side question')
+    assert.equal(sideTurn.tid, secondTurn.tid, `the short request runs on A's thread: ${a.logs.join('\n')}`)
+    // The main request (the whole history) lands on B, which still holds its
+    // own content record for the first two messages.
+    const sentBefore = b.sent().length
+    const main = b.bridge.handle({
+      model: 'smart', stream: false, tools: TOOLS,
+      messages: [...moved, secondReply, { role: 'user', content: 'third request' }, thirdReply, { role: 'user', content: 'fourth request' }],
+    }, { sessionKey: SID })
+    await until(() => b.sent().length > sentBefore || b.logs.some((l) => l.includes(WAITING)), 'account B to wait or to write')
+    assert.equal(b.sent().length, sentBefore, `nothing is written to a new thread while the record is in use: ${b.logs.join('\n')}`)
+    a.answer(sideTurn, 'side answer')
+    await side
+    // The turn in flight ended: the request goes to the account the record
+    // names, on that account's thread, with no new thread on B and no work
+    // log. B's own content record for the first two messages names a thread
+    // the conversation left, and continuing it (or starting over from the
+    // history beside it) is the failure this file is about.
+    const t = await a.turnWith('fourth request')
+    assert.equal(t.tid, secondTurn.tid, `the request continues the conversation's thread: ${a.logs.join('\n')}`)
+    a.answer(t, 'fourth answer')
+    assert.equal((await (await main).json()).choices[0].message.content, 'fourth answer')
+    assert.equal(b.sent().length, sentBefore, `account B opened no thread: ${b.logs.join('\n')}`)
+    assert.ok(b.logs.some((l) => l.includes(`passing the request to account ${A}`)), b.logs.join('\n'))
+    for (const l of b.logs) assert.ok(!l.includes('as a work log') && !l.includes('continued thread'), `nothing was handed over or continued on B: ${l}`)
+  } finally {
+    await a.bridge.close().catch(() => {})
+    await b.bridge.close().catch(() => {})
+  }
+})
+
 test('a record that cannot be this request\'s makes nobody wait', { timeout: 90_000 }, async () => {
   const store = createSessionStore({ file: join(mkdtempSync(join(tmpdir(), 'aqz-flight-')), 'threads.json') })
   // A background job of the client session (no tools) is being answered under
