@@ -311,3 +311,78 @@ test('an import spends no token when the account store cannot be read', { timeou
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// The exporter's own file does not spread the camelCase fields out: each row
+// is {accountId, apiKey: "oauth:" + base64(JSON of them), email, password,
+// provider, region, status, workspaceUrl}. The sign-in is in the key alone.
+function apiKeyRow(email, over = {}) {
+  const { email: _drop, ...rest } = camelRecord(email)
+  return {
+    accountId: '123456789012',
+    apiKey: `oauth:${Buffer.from(JSON.stringify({ ...rest, email }), 'utf8').toString('base64')}`,
+    email,
+    password: 'not-a-token',
+    provider: 'QuickSight',
+    region: 'us-east-1',
+    status: 'success',
+    workspaceUrl: 'https://quick.aws.com/sn/account/123456789012/start',
+    ...over,
+  }
+}
+
+test('an exporter array whose rows carry the sign-in in apiKey imports every account', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const list = ['k1@example.com', 'k2@example.com', 'k3@example.com'].map((e) => apiKeyRow(e))
+    const results = await hooks.auth.import([JSON.stringify(list, null, 2)], {})
+    assert.deepEqual(results.map((r) => r.type), ['success', 'success', 'success'], results.map((r) => r.error).join(' | '))
+    assert.deepEqual(results.map((r) => r.accountId), ['k1@example.com', 'k2@example.com', 'k3@example.com'])
+    const store = createOAuthStore({ dir })
+    const sess = store.get(results[0].key)
+    assert.equal(sess.email, 'k1@example.com')
+    assert.equal(sess.tokens.refresh_token, 'rotated-rt-test-k1@example.com', 'the packed refresh token was used and rotated')
+    assert.equal(sess.ws_host, 'qbs-celltest.dp.appintegrations.us-east-1.prod.example.dev')
+    assert.equal(sess.client.client_id, 'cid-k1@example.com')
+    assert.equal(sess.aws_account_id, '123456789012', 'the label beside the key fills what it lacks')
+    assert.equal(store.list().length, 3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a bare oauth: key on its own, with no JSON around it, is one account', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const key = apiKeyRow('bare@example.com').apiKey
+    const results = await hooks.auth.import([key], {})
+    assert.equal(results.length, 1)
+    assert.equal(results[0].type, 'success', results[0].error)
+    assert.equal(results[0].accountId, 'bare@example.com')
+    const list = await hooks.auth.import([JSON.stringify([key, key.replace(/^oauth:/, '')])], {})
+    assert.equal(list[0].type, 'success', 'an oauth: key inside a JSON array is taken too')
+    assert.equal(list[1].type, 'failed', 'a key without the prefix is not guessed at')
+    assert.match(list[1].error, /JSON 对象|not a JSON object/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an apiKey that does not decode says so instead of reading as an unknown shape', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'awsq-import-test-'))
+  const vendor = fakeVendorFetch()
+  try {
+    const hooks = await hooksWith(dir, vendor)
+    const row = apiKeyRow('broken@example.com', { apiKey: 'oauth:!!!not-base64!!!' })
+    const results = await hooks.auth.import([JSON.stringify(row)], {})
+    assert.equal(results[0].type, 'failed')
+    assert.match(results[0].error, /apiKey/)
+    assert.equal(results[0].accountId, 'broken@example.com')
+    assert.deepEqual(vendor.calls.refresh, [], 'no token was spent on a row that never parsed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

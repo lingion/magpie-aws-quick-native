@@ -242,9 +242,10 @@ magpie login aws-quick                      # 已用上游登录过就跳过
 
 ## 批量导入账号
 
-插件实现了 magpie 的「从文件导入账号…」（auth.import 钩子）：在服务商账号页一次选中一个或多个凭证 JSON，全部账号一趟注册完成，不用逐个手动登录。每个文件接受四种形态：
+插件实现了 magpie 的「从文件导入账号…」（auth.import 钩子）：在服务商账号页一次选中一个或多个凭证 JSON，全部账号一趟注册完成，不用逐个手动登录。每个文件接受这些形态：
 
 - camelCase 导出 JSON（email、accessToken、refreshToken、clientId、clientSecret、issuerUrl、wsHost、accountId、region 等）；
+- 以 apiKey 携带登录态的导出行（`"apiKey": "oauth:<base64>"`，旁边只有 email/accountId/region/password 之类标签），插件解码其中的 camelCase 凭证再导入；整份文件只有一个 `oauth:…` 密钥、没有 JSON 外壳也行；
 - 单条会话记录（tokens/client 形态）；
 - 整份 oauth-sessions.json（{accounts:{…}}），其中每条记录都导入；
 - 以上任意形态组成的 JSON 数组（如多账号 camelCase 导出 `[{email, accessToken, …}, …]`），每个元素都导入，坏元素单条失败。
