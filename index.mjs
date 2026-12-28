@@ -23,13 +23,15 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AwsQuickAuthPlugin, hostLog } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
-import { sharedSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
+import { sharedSessionStore, createSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
 import { importAccountTexts } from './lib/import.mjs'
 import { withAsk, createAskMemo } from './lib/ask.mjs'
 import { createAdvancedGate } from './lib/advanced-gate.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
+import { textOf, effortFor } from './lib/translate.mjs'
+import { isNextPromptPrediction, lastTextIndex } from './lib/next-prompt-prediction.mjs'
 
 // One bridge per account, kept at module level so its devices live across
 // loader calls. The thread cache is persisted to disk (see the `sessions`
@@ -199,6 +201,76 @@ function headerOf(input, init, name) {
   }
 }
 
+// The client's own "suggest next prompt" sample (see isNextPromptPrediction)
+// gets none of the real conversation's bookkeeping: no device, no thread
+// lookup by hash or by session id, no record written anywhere, and it must
+// never be mistaken for content the content filter's memo has to remember
+// against the real conversation. It runs once, by itself, on the text path.
+//
+// The context it is given is capped, not replayed in full: it is guessing
+// one short line, not continuing the conversation, and a full replay would
+// burn a whole turn's budget on history the guess barely needs.
+const PREDICTION_TAIL_MESSAGES = 6 // enough recent back-and-forth to guess from
+const PREDICTION_CAP_CHARS = 1500 // longer than this is almost always pasted/tool output
+// `role()` keeps `system` as `system`: the default branch used to catch it
+// (only `developer` was special-cased) and a folded system prompt read back
+// as something the user supposedly said.
+function predictionBody(body) {
+  const all = Array.isArray(body.messages) ? body.messages : []
+  const idx = lastTextIndex(all)
+  const lastAt = idx >= 0 ? idx : all.length - 1
+  const last = all[lastAt]
+  const context = all.slice(0, lastAt < 0 ? 0 : lastAt).slice(-PREDICTION_TAIL_MESSAGES)
+  const capped = (m) => {
+    const text = textOf(m?.content) || ''
+    return text.length > PREDICTION_CAP_CHARS ? `${text.slice(0, PREDICTION_CAP_CHARS)}…` : text
+  }
+  const role = (r) => (r === 'tool' || r === 'function' ? 'user' : r === 'developer' || r === 'system' ? r : r === 'assistant' ? 'assistant' : 'user')
+  const messages = [
+    ...context.map((m) => ({ role: role(m?.role), content: capped(m) })).filter((m) => m.content),
+    { role: 'user', content: textOf(last?.content) || '' },
+  ]
+  return { model: body.model, stream: body.stream, messages }
+}
+async function predictionResponse(body, bridge, opts, log, signal, effortHeader) {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  log(`[native] client's own "suggest next prompt" sample; handling it on its own, ${messages.length} message(s)`)
+  // The client's requested thinking strength travels with the sample like
+  // everything else about it: effortFor already reads the header first, then
+  // body.output_config.effort / reasoning_effort / thinking_effort, so
+  // resolving it here once and handing the result back as `effortHeader`
+  // makes handleChatCompletions's own effortFor(...) call return the same
+  // answer. Neither header nor body gives one here only when the client
+  // asked for nothing in particular — low, not the server's own default, is
+  // what this sample runs at.
+  const effort = effortFor(effortHeader, body) ?? 'low'
+  return handleChatCompletions({
+    body: predictionBody(body),
+    effortHeader: effort,
+    outpostMgr: { ensure: async () => bridge.backend },
+    // A throwaway, in-memory store: nothing under it is ever read again, and
+    // nothing is ever flushed to the real thread file.
+    sessions: createSessionStore(),
+    signal,
+    options: {
+      ...opts, sessionKey: '', log,
+      // handleChatCompletions keys its own per-account socket cache
+      // (lib/handler.mjs's `sockets` Map) on `options.identity`, not on
+      // `identityKey`: without this it defaulted every account to 'local' and
+      // two accounts' prediction samples shared one socket.
+      identity: bridgeIdentity(String(opts.identityKey ?? 'aws-quick')),
+      // The prediction prompt explicitly allows an empty answer ("reply with
+      // nothing"). Every other caller's empty turn is a 502 (see
+      // emptyReplyError in lib/handler.mjs) so a hung session gets retried
+      // instead of shown as done; this sample is not a hung session, so it
+      // is let through as a normal finished turn — streamed or not, with no
+      // special-cased response of its own to keep in step with
+      // runChatCompletions's real output shape.
+      allowEmptyReply: true,
+    },
+  })
+}
+
 // The conversation id a client or gateway stamps on every request of one chat.
 // Content matching alone cannot follow a client that rewrites the part of its
 // history the thread never saw (Claude Code re-emits its environment and
@@ -242,6 +314,11 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
       if (/\/chat\/completions\/?$/.test(url.pathname) && (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'POST') {
         const clone = input instanceof Request ? input.clone() : null
         const body = await readBody(clone ?? input, clone ? undefined : init)
+        // Recognized before anything about the real conversation is touched:
+        // no filter-memo lookup, no thread lookup, no record of any kind.
+        if (isNextPromptPrediction(body.messages)) {
+          return answered(await predictionResponse(body, bridge, opts, log, init?.signal, headerOf(input, init, 'x-magpie-effort')))
+        }
         key = conversationKey(body)
         if (memo.seen(key)) {
           log('[native] conversation already stopped by the content filter on another account; answering 400 content_filter without running the model')
