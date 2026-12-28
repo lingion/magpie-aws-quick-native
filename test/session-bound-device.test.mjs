@@ -248,7 +248,8 @@ test('devices of a host that died are removed from the account', async () => {
   await settle()
   await first.bridge.close()
   // What a killed host leaves behind, next to a slot of an older version.
-  const dir = path.join(first.slotDir, readdirSync(first.slotDir)[0])
+  // Device tables are 16 hex-digit directories; pick by name, not position.
+  const dir = path.join(first.slotDir, readdirSync(first.slotDir).find((n) => /^[0-9a-f]{16}$/.test(n)))
   mkdirSync(dir, { recursive: true })
   writeFileSync(path.join(dir, 'slots.json'), JSON.stringify({ 'left-behind': { owner: '999999:x', at: Date.now() }, 3: { owner: '999999:x', at: Date.now() } }))
   events = []

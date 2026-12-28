@@ -181,7 +181,9 @@ const resultRequest = (sid, waiting, text = 'the tool output') => body([
   { role: 'tool', tool_call_id: 'c1', content: text },
 ])
 
-const leaseFile = (slotDir) => path.join(slotDir, readdirSync(slotDir).filter((n) => n !== 'hosts')[0], 'slots.json')
+// Device tables are 16 hex-digit directories; pick by name, not by excluding
+// the known non-device entry, so a future sibling directory cannot break this.
+const leaseFile = (slotDir) => path.join(slotDir, readdirSync(slotDir).find((n) => /^[0-9a-f]{16}$/.test(n)), 'slots.json')
 
 test('旧宿主 5 台等工具结果的设备占满连接时，新宿主仍走原生通道接上原来的线程，连接数不超过 5', { timeout: 60_000 }, async () => {
   const slotDir = newDir()
