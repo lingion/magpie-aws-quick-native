@@ -135,6 +135,48 @@ test('recognizes the prediction prompt as a string, a segmented array, and a dev
   assert.equal(isNextPromptPrediction(null), false)
 })
 
+// Codex puts context of its own in front of a user message (a developer
+// message listing running commands, an environment block), and Magpie joins it
+// with the message after it into ONE string: wrapped block, blank line, words.
+const REMINDER = '<system-reminder>\n<command_sessions>\n1 running\n</command_sessions>\n</system-reminder>'
+const ENVIRONMENT = '<environment_context>\n  <cwd>/tmp/x</cwd>\n</environment_context>'
+
+test('recognizes the prediction prompt behind context blocks joined in front of it; a person quoting it stays a person', () => {
+  const ask = `${NEXT_PROMPT_PREDICTION_PREFIX}, under 20 words.`
+  const is = (content) => isNextPromptPrediction([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }, { role: 'user', content }])
+  assert.equal(is(`${REMINDER}\n\n${ask}`), true, 'one block')
+  assert.equal(is(`${REMINDER}\n\n${ENVIRONMENT}\n\n${ask}`), true, 'two blocks')
+  assert.equal(is([{ type: 'text', text: REMINDER }, { type: 'text', text: ask }]), true, 'as parts')
+  assert.equal(is(`<system-reminder>\nthe text </system-reminder> can be quoted\n</system-reminder>\n\n${ask}`), true, 'a block that quotes its own closing tag')
+  // The person's own words sit between the context and the sentence.
+  assert.equal(is(`${REMINDER}\n\nWhat does this do?\n\n${ask}`), false, 'a person asking about it, behind a block')
+  assert.equal(is(`What does this do?\n\n${ask}`), false, 'a person asking about it')
+  assert.equal(is(`${REMINDER}\n\nWhat time is it?`), false, 'an ordinary question behind a block')
+  // The sentence is only inside the context, the person's words come after it.
+  assert.equal(is(`<system-reminder>\n${ask}\n</system-reminder>\n\nWhat time is it?`), false, 'only quoted inside a block')
+  assert.equal(is(`<system-reminder>\n${ask}\n</system-reminder>`), false, 'nothing but a block that quotes it')
+})
+
+test('a prediction sample with context joined in front runs on its own, and only the prompt is sent as its turn', { timeout: 30_000 }, withHarness(async (h) => {
+  const SID = 'sid-joined'
+  const T = await establish(h, SID, 'turn zero', 'turn zero done')
+  const mine = await h.socketFor(T)
+  const sent = mine.of('user_message').length
+  const messages = [SYS, { role: 'user', content: 'turn zero' }, { role: 'assistant', content: 'turn zero done' },
+    { role: 'user', content: `${REMINDER}\n\n${NEXT_PROMPT_PREDICTION_PREFIX}, under 20 words.` }]
+  const pending = h.fetch(...post({ model: 'smart', stream: false, tools: [tool('Read')], messages, metadata: { session_id: SID } }))
+  const own = await until(() => FakeSocket.open.find((s) => s !== mine && s.of('user_message').length), "the prediction's own device")
+  const m = own.of('user_message')[0]
+  assert.ok(String(m.text).includes(NEXT_PROMPT_PREDICTION_PREFIX))
+  assert.ok(!String(m.text).includes('command_sessions'), 'the joined context is not part of the turn')
+  own.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'run the tests' } })
+  own.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+  const res = await pending
+  assert.equal((await res.json()).choices[0].message.content, 'run the tests')
+  assert.equal(mine.of('user_message').length, sent, 'the real thread was sent nothing')
+  assert.equal(h.record(SID)?.threadId, T)
+}))
+
 // --- diversion around a busy real thread ------------------------------------
 
 test('a prediction sample arriving while the real thread is busy answers on its own, never touching T', { timeout: 30_000 }, withHarness(async (h) => {
