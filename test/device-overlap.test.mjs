@@ -114,7 +114,9 @@ const settle = () => new Promise((r) => setTimeout(r, 30))
 
 const history = (question, reply, next) => body([{ role: 'user', content: question }, reply, { role: 'user', content: next }])
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
-const leaseFile = (dir) => path.join(dir, readdirSync(dir)[0], 'slots.json')
+// Device tables are 16 hex-digit directories; pick by name, not position,
+// since other entries (e.g. the host roster) can share the same dir.
+const leaseFile = (dir) => path.join(dir, readdirSync(dir).find((n) => /^[0-9a-f]{16}$/.test(n)), 'slots.json')
 
 test('a device that is still connecting is not taken by another conversation of the session', async () => {
   const h = make()
