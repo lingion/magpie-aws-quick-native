@@ -31,7 +31,7 @@ import { withAsk, createAskMemo } from './lib/ask.mjs'
 import { createAdvancedGate } from './lib/advanced-gate.mjs'
 import { conversationKey, sharedFilterMemo, isContentFilterResponse, filterMemoResponse } from './lib/filter-memo.mjs'
 import { textOf, effortFor } from './lib/translate.mjs'
-import { isNextPromptPrediction, lastTextIndex } from './lib/next-prompt-prediction.mjs'
+import { isNextPromptPrediction, lastTextIndex, withoutLeadingContext } from './lib/next-prompt-prediction.mjs'
 
 // One bridge per account, kept at module level so its devices live across
 // loader calls. The thread cache is persisted to disk (see the `sessions`
@@ -228,7 +228,7 @@ function predictionBody(body) {
   const role = (r) => (r === 'tool' || r === 'function' ? 'user' : r === 'developer' || r === 'system' ? r : r === 'assistant' ? 'assistant' : 'user')
   const messages = [
     ...context.map((m) => ({ role: role(m?.role), content: capped(m) })).filter((m) => m.content),
-    { role: 'user', content: textOf(last?.content) || '' },
+    { role: 'user', content: withoutLeadingContext(textOf(last?.content)) },
   ]
   return { model: body.model, stream: body.stream, messages }
 }
