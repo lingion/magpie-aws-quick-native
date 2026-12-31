@@ -71,7 +71,7 @@ test('a throttled or unexplained refusal is rested even after the access token r
   }
 })
 
-test('import repairs an account whose stored token is refused with 403', async () => {
+for (const refusal of [{ error: 'access_denied' }, { Message: 'User: anonymous is not authorized to perform: sso-oauth:CreateTokenWithIAM' }]) test(`import repairs an account whose stored token is refused with 403: ${Object.keys(refusal)[0]}`, async () => {
   const dir = dirFor(); const s = createSessionStore({ dir })
   const email = 'someone@example.com'; const key = keyForSession({ email })
   s.set(key, record('rt-dead', -10, { email }))
@@ -80,7 +80,7 @@ test('import repairs an account whose stored token is refused with 403', async (
     if (String(url).includes('well-known')) return json(404, {})
     if (String(url).includes('user-info')) return json(200, { email })
     const t = JSON.parse(init.body).refreshToken; sent.push(t)
-    return t === 'rt-fresh' ? json(200, { accessToken: 'at', refreshToken: 'rt-next', expiresIn: 3600 }) : json(403, { error: 'access_denied' })
+    return t === 'rt-fresh' ? json(200, { accessToken: 'at', refreshToken: 'rt-next', expiresIn: 3600 }) : json(403, refusal)
   }
   const [r] = await importAccountTexts([JSON.stringify({ email, accessToken: 'a', refreshToken: 'rt-fresh', clientId: 'c', clientSecret: 'cs', issuerUrl: 'https://i.example', wsHost: 'ws.example' })], { dir, fetchImpl })
   assert.equal(r.type, 'success')
