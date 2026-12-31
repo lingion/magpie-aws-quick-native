@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AwsQuickAuthPlugin, hostLog } from './lib/provider.mjs'
 import { createSessionStore as createOAuthStore, oauthDeviceId, defaultStoreDir, createDirectBackend, storedSession } from './lib/oauth.mjs'
+import { createQuotaBoard } from './lib/quota-board.mjs'
 import { sharedSessionStore, createSessionStore, SESSION_DEFAULTS, resolveSessionKey, accountFingerprint } from './lib/sessions.mjs'
 import { createNativeBridge } from './lib/native.mjs'
 import { handleChatCompletions } from './lib/handler.mjs'
@@ -73,9 +74,9 @@ function bridgeOfAccount(account, opts) {
 // entry id) and logins.json (which are on). They sit in the host's
 // configuration folder, the plugin directory or its parent. A host without
 // them, or one that cannot be read, withdraws nothing.
-function withdrawnInHost(key, directory) {
+const readHostList = (dir, name) => { try { return JSON.parse(readFileSync(path.join(dir, name), 'utf8')) } catch { return undefined } }
+function withdrawnInHost(key, directory, read = readHostList) {
   if (typeof directory !== 'string' || !directory) return false
-  const read = (dir, name) => { try { return JSON.parse(readFileSync(path.join(dir, name), 'utf8')) } catch { return undefined } }
   for (const dir of [directory, path.dirname(directory)]) {
     const auth = read(dir, 'plugin-auth.json')
     if (!auth || typeof auth !== 'object') continue
@@ -115,6 +116,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       max: SESSION_DEFAULTS.max,
       file: path.join(opts.sessionDir || defaultStoreDir(), 'native-threads.json'),
     })
+    const quotaAccount = opts.quotaBoard?.account(key)
     // Shared with the text path (lib/provider.mjs): same file, same account key.
     const advancedGate = createAdvancedGate({ file: path.join(opts.sessionDir || defaultStoreDir(), 'advanced-refused.json'), account: key })
     bridge = createNativeBridge({
@@ -138,7 +140,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
           // transcript while the bridge had already let go of the thread.
           // With the bridge's own fallback for a host that gives no log function
           // (see `log` below): this path wrote nothing at all without it.
-          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint },
+          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint, quotaAccount },
         })
       },
       identity,
@@ -178,6 +180,7 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       // The option, else the environment variable (the parameter's default).
       sessionBinding: opts.sessionBinding,
       peer: (account) => bridgeOfAccount(account, opts),
+      quotaAccount,
     })
     nativeBridges.set(key, bridge)
   }
@@ -379,8 +382,40 @@ function askMemoIn(dir, log) {
   return askMemos.get(file)
 }
 
+// One record of the used-up accounts per store folder, for all accounts and
+// both paths (see lib/quota-board.mjs).
+const quotaBoards = new Map()
+function quotaBoardIn(dir, opts) {
+  const file = path.join(dir, 'quota-windows.json')
+  if (!quotaBoards.has(file)) {
+    const store = createOAuthStore({ dir: opts.sessionDir })
+    quotaBoards.set(file, createQuotaBoard({
+      file,
+      fetchImpl: opts.fetchImpl,
+      log: typeof opts.log === 'function' ? opts.log : (l) => console.error(l),
+      // Signed in here, and neither removed nor switched off in the host.
+      accounts: () => {
+        const lists = new Map()
+        const read = (d, name) => {
+          const at = path.join(d, name)
+          if (!lists.has(at)) lists.set(at, readHostList(d, name))
+          return lists.get(at)
+        }
+        const all = store.all()
+        return Object.keys(all).filter((k) => all[k] && !withdrawnInHost(k, opts.hostDirectory, read))
+      },
+      sessionOf: (key) => {
+        const backend = directBackend(store, key, opts)
+        return () => backend.session()
+      },
+    }))
+  }
+  return quotaBoards.get(file)
+}
+
 export const AwsQuickNativePlugin = async (input, options) => {
   const opts = { hostDirectory: input?.directory, ...(options && typeof options === 'object' ? options : {}) }
+  opts.quotaBoard = quotaBoardIn(opts.sessionDir || defaultStoreDir(), opts)
   const hooks = await AwsQuickAuthPlugin(input, opts)
   const auth = hooks?.auth
   if (!auth?.loader) return hooks
