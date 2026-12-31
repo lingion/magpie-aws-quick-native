@@ -17,6 +17,8 @@ import { FakeSocket, installFakes, until } from './helpers/fake-quick-socket.mjs
 const QUOTA_SENTENCE = "You've reached your usage limit. Check your profile for details."
 const RESET = Math.floor(Date.now() / 1000) + 6 * 3600 + 30 * 60
 
+const REFUSED_SIGN_IN = '{"Message":"User: anonymous is not authorized to perform: sso-oauth:CreateTokenWithIAM"}'
+
 const usageReply = (out) => new Response(JSON.stringify({
   eventResponse: { invokeAgentResponse: { status: 200, body: {
     session: { used: 1, limit: 100, percent: 1 },
@@ -26,7 +28,7 @@ const usageReply = (out) => new Response(JSON.stringify({
 
 let round = 0
 /** `spent(name)`: whether the account is out of quota right now. */
-async function world(names, spent, { probe } = {}) {
+async function world(names, spent, { probe, refused = [] } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'awsq-quota-all-'))
   const n = ++round
   const key = (name) => `quota-all-${n}-${name}@example.test`
@@ -35,10 +37,13 @@ async function world(names, spent, { probe } = {}) {
     store.set(key(name), {
       jwt: `jwt-${name}`, ws_host: `${name}.example`, tenant_url: 'https://tenant.example', actor_arn: '', provider: 'social',
       usable_until: Math.floor(Date.now() / 1000) + 3600, device_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      // A sign-in that ran out and that the identity service will not renew.
+      ...(refused.includes(name) ? { usable_until: 1, tokens: { refresh_token: `rt-${name}` }, client: { client_id: 'c', client_secret: 's', idc_region: 'us-east-1' } } : {}),
     })
   }
   const probes = []
   const fetchImpl = async (url, init) => {
+    if (/\/token$/.test(String(url))) return new Response(REFUSED_SIGN_IN, { status: 403 })
     if (!String(url).includes('/qbs-event')) return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     const name = String(new Headers(init.headers).get('authorization')).replace('Bearer jwt-', '')
     probes.push(name)
@@ -168,5 +173,43 @@ test('the log says how many accounts are out, still have quota, and could not be
     const summary = () => w.logs.filter((l) => /looked up/.test(l))
     for (let i = 0; i < 200 && !summary().length; i++) await new Promise((r) => setTimeout(r, 10))
     assert.deepEqual(summary(), ['[quota] looked up 3 more accounts: 1 out of quota, 1 with quota left, 1 could not be read'])
+  } finally { w.end() }
+})
+
+// The gateway shows the client the answer of the account it asked last. On
+// 2027-01-01 that was a refused sign-in, behind 85 accounts that were out until
+// the morning: the client read "HTTP 403" and nothing about the wait.
+const pad = (n) => String(n).padStart(2, '0')
+const clock = (seconds) => { const d = new Date(seconds * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
+const saidIn = (r) => JSON.parse(r.body).error
+
+for (const text of [false, true]) {
+  test(`a refused sign-in also says when the used-up accounts are back (${text ? 'text' : 'native'} path)`, { timeout: 30_000 }, async () => {
+    const w = await world(['a', 'b', 'c', 'locked'], () => true, { refused: ['locked'] })
+    try {
+      for (const name of ['a', 'b', 'c']) refusedUntilReset(await w.ask(name))
+      const r = await w.ask('locked', { text })
+      assert.equal(r.status, 403, r.body)
+      const { message } = saidIn(r)
+      // Ahead of the vendor's long text, which clients cut off.
+      const said = message.match(/^3 other accounts are used up; the first is back at about (\d{4}-\d\d-\d\d \d\d:\d\d)\. This account: /)
+      assert.ok(said, message)
+      assert.ok([RESET - 60, RESET, RESET + 60].map(clock).includes(said[1]), `${said[1]} is not about ${clock(RESET)}`)
+      assert.match(message, /CreateTokenWithIAM/)
+      // The gateway sorts a failure by its words: with any of these a refused
+      // sign-in would be put down as an account that is back by itself.
+      assert.doesNotMatch(message, /quota|usage.?limit|limit.?reached|limit.{0,24}resets|allowance|balance|credit|billing|rate.?limit|try again|resets? in|额度|用量|套餐|上限/i)
+    } finally { w.end() }
+  })
+}
+
+test('a refused sign-in says nothing of the others while one of them has quota left, or none is known to be out', { timeout: 30_000 }, async () => {
+  const w = await world(['a', 'b', 'good', 'locked'], (name) => name !== 'good', { refused: ['locked'] })
+  try {
+    assert.match(saidIn(await w.ask('locked')).message, /^HTTP 403/)
+    for (const name of ['a', 'b']) refusedUntilReset(await w.ask(name))
+    assert.equal((await w.ask('good')).status, 200)
+    for (let i = 0; i < 200 && !w.logs.some((l) => /looked up/.test(l)); i++) await new Promise((r) => setTimeout(r, 10))
+    assert.match(saidIn(await w.ask('locked')).message, /^HTTP 403/)
   } finally { w.end() }
 })
