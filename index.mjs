@@ -289,6 +289,33 @@ async function predictionResponse(body, bridge, opts, log, signal, effortHeader)
 // (see agentKeyOf).
 const sessionKeyOf = (input, init, body) => resolveSessionKey((name) => headerOf(input, init, name), body)
 
+const twoDigits = (n) => String(n).padStart(2, '0')
+/** Local date and time: the host keeps an answer and shows it again later. */
+const clockOf = (ms) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${twoDigits(d.getMonth() + 1)}-${twoDigits(d.getDate())} ${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}`
+}
+/**
+ * A refused sign-in, with when the used-up accounts are back. The client sees
+ * only the answer of the account asked last, and a refused sign-in there hid
+ * that all the others are out for hours.
+ *
+ * The wording matters: Magpie sorts a failure by its words. "Quota", "usage
+ * limit" or "resets in" would put this account down as used up, and back by
+ * itself, when it needs a new sign-in.
+ */
+async function withOthersOut(res, others) {
+  if (!others || (res.status !== 401 && res.status !== 403)) return res
+  let body
+  try { body = JSON.parse(await res.clone().text()) } catch { return res }
+  if (typeof body?.error?.message !== 'string') return res
+  const many = others.count === 1 ? '1 other account is used up; it' : `${others.count} other accounts are used up; the first`
+  body.error.message = `${many} is back at about ${clockOf(others.until)}. This account: ${body.error.message}`
+  const headers = new Headers(res.headers)
+  headers.delete('content-length')
+  return new Response(JSON.stringify(body), { status: res.status, headers })
+}
+
 // Wrap upstream's fetch: clone the request so the body can be read here and
 // still be read by upstream when the bridge declines it.
 //
@@ -306,9 +333,10 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
   // Every answer that is an error therefore names the account that gave it, by
   // a short hash, so the chain can be read back from the log.
   const account = opts.identityKey ? createHash('sha256').update(String(opts.identityKey)).digest('hex').slice(0, 6) : '-'
+  const quotaAccount = opts.quotaBoard?.account(String(opts.identityKey ?? ''))
   const answered = (res) => {
     if (res && res.status >= 400 && res.status !== 499) log(`[native] account ${account} answered ${res.status}`)
-    return res
+    return res && quotaAccount ? withOthersOut(res, quotaAccount.othersOut()) : res
   }
   return async function nativeFetch(input, init) {
     let key = null
