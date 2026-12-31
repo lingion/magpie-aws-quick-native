@@ -123,17 +123,17 @@ test('text is held until the first tool call and released in order with it', asy
 })
 
 test('reasoning is never held while nothing else is', async () => {
+  let askedForMore = false
   async function* src() {
     yield reasoning('a')
-    await new Promise((r) => setTimeout(r, 300))
+    askedForMore = true
     yield text('x')
     return 'end'
   }
   const gen = holdBridgeFault(src())
-  const t0 = Date.now()
   const r = await gen.next()
   assert.equal(r.value.type, 'reasoning')
-  assert.ok(Date.now() - t0 < 150, 'the reasoning reached the consumer without waiting for the next item')
+  assert.equal(askedForMore, false, 'the reasoning reached the consumer without waiting for the next item')
   await gen.return()
 })
 
