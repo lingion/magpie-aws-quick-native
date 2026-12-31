@@ -203,6 +203,24 @@ for (const text of [false, true]) {
   })
 }
 
+// An account whose usage could not be read rests for a quarter of an hour. That
+// is when it is asked again, not when the vendor gives it quota.
+test('a refused sign-in names the time the vendor gave, not when an unread account is asked again', { timeout: 30_000 }, async () => {
+  const w = await world(['unread', 'a', 'b', 'locked'], () => true, {
+    refused: ['locked'],
+    probe: (name) => name === 'unread' ? new Response('{}', { status: 500 }) : usageReply(true),
+  })
+  try {
+    assert.equal((await w.ask('unread')).status, 429)
+    assert.match(saidIn(await w.ask('locked')).message, /^HTTP 403/)
+    for (const name of ['a', 'b']) refusedUntilReset(await w.ask(name))
+    const { message } = saidIn(await w.ask('locked'))
+    const said = message.match(/^3 other accounts are used up; the first is back at about (\d{4}-\d\d-\d\d \d\d:\d\d)\. /)
+    assert.ok(said, message)
+    assert.ok([RESET - 60, RESET, RESET + 60].map(clock).includes(said[1]), `${said[1]} is not about ${clock(RESET)}`)
+  } finally { w.end() }
+})
+
 test('a refused sign-in says nothing of the others while one of them has quota left, or none is known to be out', { timeout: 30_000 }, async () => {
   const w = await world(['a', 'b', 'good', 'locked'], (name) => name !== 'good', { refused: ['locked'] })
   try {
