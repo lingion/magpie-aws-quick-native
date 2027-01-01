@@ -330,6 +330,37 @@ test('a tool added while a result is on its way is told next to the result, howe
   })
 })
 
+test('a question that has gone out is not sent again when the service then reports its connection limit', { timeout: 60_000 }, async () => {
+  await served({}, async (h) => {
+    let status = 0
+    const pending = h.bridge.handle(first, KEY)
+    pending.then((r) => { status = r.status }, () => { status = -1 })
+    const ws = await until(() => FakeSocket.open[0], 'a socket')
+    await until(() => ws.userMessages().length >= 1, 'the priming turn')
+    const tid = ws.userMessages()[0].thread_id
+    ws.emit({ type: 'thinking_delta', thread_id: tid, payload: { delta: 'calling load_skill for quickway' } })
+    ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+    await until(() => ws.userMessages().length >= 2, 'the request turn')
+    const question = ws.userMessages()[1].text
+    ws.emit({ type: 'error', thread_id: tid, payload: { message: 'Too many active connections. Maximum allowed: 5' } })
+    const primed = new Set()
+    await until(() => {
+      // Were the request run again, its priming turn would be answered here.
+      for (const s of FakeSocket.open.slice(1)) for (const m of s.userMessages()) {
+        if (primed.has(m.message_id)) continue
+        primed.add(m.message_id)
+        s.emit({ type: 'thinking_delta', thread_id: m.thread_id, payload: { delta: 'calling load_skill for quickway' } })
+        s.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
+        s.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+      }
+      return status
+    }, 'the answer')
+    const sent = FakeSocket.open.flatMap((s) => s.userMessages()).filter((m) => m.text === question)
+    assert.equal(sent.length, 1, 'the question went out once')
+    assert.equal(status, 502)
+  })
+})
+
 test('a registration is not tried again for a client that has gone', { timeout: 20_000 }, async () => {
   const gone = new AbortController()
   await served({ onQbs: (type) => { if (type === 'putOutpost') gone.abort(); return 503 } }, async (h) => {
