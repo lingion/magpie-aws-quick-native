@@ -269,3 +269,41 @@ test('talk about a fault is recognised however the user writes it', () => {
     assert.equal(mentionsFault(asked), false, String(asked))
   }
 })
+
+// A device that was cut off and came back (2027-01-02): while it was away the
+// model read Quick's own device listing, which said OFFLINE, and kept to that
+// after the device was back. The answer then opened with the stale status, in
+// words the patterns did not know, and the work went to Quick's cloud
+// workspace instead of the user's folder.
+const STALE_STATUS_CLAIMS = [
+  '电脑还显示 OFFLINE，所以我没法核对这份配置。',
+  '设备显示离线，所以我没法核实这份清单。',
+  '设备状态还是 OFFLINE，我现在无法写入报告。',
+  '输出文件夹在电脑上不可达。我先把表格放到云端工作区，等电脑恢复再搬。',
+  '设备仍显示 `OFFLINE`，所以我没法写入目标目录。',
+  'The device list still shows your device as OFFLINE, so I cannot verify the files.',
+  'The device is still listed as offline, so I can\'t save the report there.',
+  "The device is offline, so I'll write the report to the session workspace instead.",
+]
+
+const NOT_STALE_STATUS = [
+  '接口返回 -EOFFLINE，设备端的钩子写死了这个值，我没法核实它以前的行为。',
+  '设备离线时界面会显示灰色图标，我没法确认旧版本是否也这样。',
+  '设备清单里有 PASS_OFFLINE_HOST 这一项，我没法核对它的来源。',
+  '手机显示 OFFLINE，我没法核对上面的日志。',
+  'I will copy the report to the session workspace.',
+  'The device is online, so I can verify the files.',
+  '我把报告写到会话工作区，设备目录里也放了一份。',
+  '那不代表设备显示 OFFLINE，我只是没法核对旧日志。',
+]
+
+test('an answer that holds on to a stale OFFLINE status is a fault', () => {
+  for (const s of STALE_STATUS_CLAIMS) {
+    assert.ok(isBridgeFault(s), `should match: ${s}`)
+    assert.ok(isBridgeFault(`${s}\n`, { partial: true }), `should match while it arrives: ${s}`)
+  }
+})
+
+test('the same words about code, a phone or a working device are not', () => {
+  for (const s of NOT_STALE_STATUS) assert.ok(!isBridgeFault(s), `should not match: ${s}`)
+})
