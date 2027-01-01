@@ -123,24 +123,22 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       advancedGate,
       backend: outpost,
       sessions,
-      // Upstream's text path, for a replay the bridge could not avoid: it
-      // runs on this same account backend and thread store, and continues the
-      // handed-over thread instead of replaying the transcript again.
+      // Upstream's text path, for a request that needs no device (a
+      // compaction, a turn that may not call tools). It runs on this same
+      // account backend and thread store. A request that needs its device
+      // never comes here: it waits for the device (see DEVICE_WAIT_MS).
       textPath: async (args) => {
         // The same identity the bridge scopes its threads with: a thread the
-        // text path writes after a hand-off is found by the bridge again, and
+        // text path writes is found by the bridge again, and
         // a thread the bridge wrote is found here. Two identities would put
         // one conversation's two halves in different key spaces.
         return handleChatCompletions({
           ...args,
           outpostMgr: { ensure: async () => outpost },
           sessions,
-          // The request's own options come along: the thread being handed over
-          // travels in them, and dropping it made this path start from the
-          // transcript while the bridge had already let go of the thread.
           // With the bridge's own fallback for a host that gives no log function
           // (see `log` below): this path wrote nothing at all without it.
-          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, replayHint: args.options?.replayHint, quotaAccount },
+          options: { ...opts, log: hostLog(opts), identity, advancedGate, sessionKey: args.sessionKey, quotaAccount },
         })
       },
       identity,
@@ -179,6 +177,8 @@ function nativeBridgeFor(outpost, opts, threadIdentity) {
       clipArchive: opts.clipArchive,
       // The option, else the environment variable (the parameter's default).
       sessionBinding: opts.sessionBinding,
+      // How long a request waits for its device (default DEVICE_WAIT_MS).
+      deviceWaitMs: opts.deviceWaitMs,
       peer: (account) => bridgeOfAccount(account, opts),
       quotaAccount,
     })
@@ -340,6 +340,7 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
   }
   return async function nativeFetch(input, init) {
     let key = null
+    let needsDevice = false
     try {
       const url = input instanceof Request ? new URL(input.url) : new URL(String(input))
       if (/\/chat\/completions\/?$/.test(url.pathname) && (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'POST') {
@@ -382,11 +383,10 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
             writeDump(process.env.AWS_QUICK_DUMP_DIR, JSON.stringify({ sessionKey, at: Date.now(), body }, null, 1))
           } catch { /* dump only */ }
         }
-        // The bridge may replay a conversation it could not resume (its device
-        // mid turn, gone, rebinding failed). That replay is what the model
-        // reads as a pasted record, so a replay that fails before answering
-        // hands its thread to the text path, which continues it instead of
-        // replaying again.
+        // A request the bridge takes is answered by it, failures included.
+        // null means that the request has no use for a device (no tools, or a
+        // compaction), and only such a request goes on to the text path.
+        needsDevice = Array.isArray(body?.tools) && body.tools.length > 0 && body.tool_choice !== 'none'
         const res = await bridge.handle(body, { effortHeader: headerOf(input, init, 'x-magpie-effort'), signal: init?.signal, sessionKey })
         if (res) {
           if (await isContentFilterResponse(res)) memo.remember(key)
@@ -395,6 +395,10 @@ export function wrapFetch(upstreamFetch, bridge, opts = {}) {
       }
     } catch (e) {
       log(`[native] wrapper fell through: ${String(e?.message ?? e).slice(0, 160)}`)
+      // Without its device the model would report its tools as missing.
+      if (needsDevice) {
+        return answered(new Response(JSON.stringify({ error: { message: 'AWS Quick: this request could not be handled. Please try again.', type: 'api_error' } }), { status: 503, headers: { 'content-type': 'application/json' } }))
+      }
     }
     const res = await upstreamFetch(input, init)
     if (key && await isContentFilterResponse(res)) memo.remember(key)

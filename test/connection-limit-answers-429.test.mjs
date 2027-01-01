@@ -60,7 +60,8 @@ class LimitSocket {
 }
 
 // A socket whose setup fails for an unrelated reason (login 403) — the
-// control case: this must still fall back to the text-convention path.
+// control case: answered 503 once the wait for the device is over, never as
+// the account's limit.
 class ForbiddenSocket {
   static open = []
   constructor(url) {
@@ -79,7 +80,7 @@ class ForbiddenSocket {
   close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
 }
 
-function harness(SocketClass) {
+function harness(SocketClass, { deviceWaitMs } = {}) {
   SocketClass.open = []
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
@@ -92,6 +93,7 @@ function harness(SocketClass) {
     sessions: createSessionStore(),
     identity: 'test',
     log: (l) => logs.push(l),
+    ...(deviceWaitMs ? { deviceWaitMs } : {}),
     quotaProbe: async () => ({ error: 'probe unavailable' }),
     textPath: async () => { textPathCalls++; return { status: 200, json: async () => ({ choices: [{ message: { content: 'text path' } }] }) } },
   })
@@ -120,18 +122,12 @@ test('a first-turn connection-limit error frame answers 429 once the capacity wa
   }
 })
 
-test('a setup failure for an unrelated reason still falls back to the text-convention path', { timeout: 30_000 }, async () => {
-  const h = harness(ForbiddenSocket)
+test('a setup failure for an unrelated reason is answered 503, not as the connection limit', { timeout: 30_000 }, async () => {
+  const h = harness(ForbiddenSocket, { deviceWaitMs: 800 })
   try {
     const res = await h.bridge.handle(request('read the file'))
-    // The bridge itself answers null here (see lib/native.mjs handleOnce's
-    // final "setup failed, falling back" branch); it is the caller (e.g.
-    // index.mjs's wrapper) that then invokes the text-convention path. This
-    // is the control: an unrelated setup failure must keep taking that
-    // branch, unlike the connection-limit case above.
-    assert.equal(res, null, 'the bridge falls back instead of answering directly')
-    assert.equal(h.textPathCalls(), 0, 'the bridge itself never calls the text path for this branch')
-    assert.ok(h.logs.some((l) => /falling back/.test(l)))
+    assert.equal(res?.status, 503)
+    assert.equal(h.textPathCalls(), 0, 'nothing was sent without a device')
     assert.ok(!h.logs.some((l) => /answering 429 so another account serves/.test(l)))
   } finally {
     await h.bridge.close().catch(() => {})

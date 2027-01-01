@@ -74,7 +74,7 @@ const EXTRA = 'mcp__t3_code__t3_later_output'
 const added = (n) => Array.from({ length: n }, (_, i) => tool(`mcp__lab__probe_${i}`))
 // The sentence changedNote gives when nothing new was added, word for word as
 // 0.2.10 (3afdba5) had it.
-const OLD_NOTE = (deviceName) => `The tool list of this session's device "${deviceName}" was updated and the device is connected. Before the next device tool call, call load_skill with skill_name "quickway" again, then use the names it lists that start with ${prefixOf(deviceName)}.`
+const OLD_NOTE = (deviceName) => `The tool list of this session's device "${deviceName}" was updated. Before the next device tool call, call load_skill with skill_name "quickway" again, then use the names it lists that start with ${prefixOf(deviceName)}.`
 
 // One bridge on a fake Quick socket, recording the registrations the backend
 // received. `onCall` sees every backend call before it is answered; the

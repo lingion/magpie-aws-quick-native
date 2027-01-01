@@ -17,7 +17,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handleChatCompletions } from '../lib/handler.mjs'
-import { createSessionStore, replyContent } from '../lib/sessions.mjs'
+import { createSessionStore } from '../lib/sessions.mjs'
 
 const HOUR = 60 * 60 * 1000
 const MINUTE = 60 * 1000
@@ -257,50 +257,3 @@ test('a thread used again 280 minutes later is still continued 280 minutes after
     assert.ok(!/harbour ledger/.test(third.text), 'with the new message only')
   },
 ))
-
-// The native path hands a thread over when it cannot continue it itself. The
-// hand-over says when the thread's last turn ended, and the same limit holds.
-const handedOver = (turnAt) => ({
-  threadId: 'thread-handed-over', hashes: Array.from({ length: 12 }, (_, i) => `position-${i}`), scope: 'handed', sessionKey: SID, sessionKeys: [],
-  replyText: replyContent(followUp[followUp.length - 2]), turnAt,
-})
-const handover = (ageMs, check) => async () => {
-  FakeSocket.open = []
-  const realFetch = globalThis.fetch
-  const realSocket = globalThis.WebSocket
-  globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
-  globalThis.WebSocket = FakeSocket
-  const keepAlive = setInterval(() => {}, 1000)
-  const outpost = { direct: true, outpostId: async () => '', session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) }
-  const logs = []
-  try {
-    const res = handleChatCompletions({
-      body: { model: 'smart', stream: false, messages: followUp },
-      outpostMgr: { ensure: async () => outpost },
-      sessions: createSessionStore(),
-      sessionKey: SID,
-      options: { identity: `text-idle-${++seq}`, log: (l) => logs.push(l), sessionKey: SID, replayHint: handedOver(Date.now() - ageMs) },
-    })
-    const { ws, m } = await until(() => FakeSocket.open.flatMap((w) => w.userMessages().map((m) => ({ ws: w, m })))[0], 'the turn')
-    ws.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'carried on' } })
-    ws.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
-    assert.equal((await res).status, 200)
-    check({ tid: m.thread_id, text: m.text, logs })
-  } finally {
-    clearInterval(keepAlive)
-    globalThis.fetch = realFetch
-    globalThis.WebSocket = realSocket
-  }
-}
-
-test('a thread handed over twenty minutes after its last turn is continued', { timeout: 30_000 }, handover(20 * MINUTE, ({ tid, text, logs }) => {
-  assert.equal(tid, 'thread-handed-over', `the log: ${logs.join(' | ')}`)
-  assert.match(text, /do all three of them/)
-  assert.ok(!/harbour ledger/.test(text), 'with the new message only')
-}))
-
-test('a thread handed over eight hours after its last turn is not continued', { timeout: 30_000 }, handover(8 * HOUR, ({ tid, text, logs }) => {
-  assert.notEqual(tid, 'thread-handed-over')
-  assert.match(text, /harbour ledger/, 'the whole conversation went to the new thread')
-  assert.ok(logs.some((l) => /idle/.test(l) && l.includes('thread-h')), `the log says why: ${logs.join(' | ')}`)
-}))

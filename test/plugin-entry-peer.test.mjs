@@ -181,7 +181,8 @@ for (const [name, how] of [['removed', { removed: true }], ['switched off', { of
 test('a holder whose sign-in was revoked leaves the conversation to the asked account', { timeout: 30_000 }, async () => {
   const r = await send({
     holderSession: { usable_until: 1, tokens: { refresh_token: 'spent', client_id: 'c', client_secret: 's' }, region: 'us-east-1' },
-    fetchImpl: async () => new Response('{"error":"invalid_grant"}', { status: 400 }),
+    // Only the identity service refuses; a device can be registered.
+    fetchImpl: async (url) => (/\/token$/.test(String(url)) ? new Response('{"error":"invalid_grant"}', { status: 400 }) : new Response('{}', { status: 200 })),
   })
   assert.equal(r.status, 200, `${JSON.stringify(r.body)}\n${r.logs}`)
   assert.deepEqual(r.used, ['asked.example'], r.logs)

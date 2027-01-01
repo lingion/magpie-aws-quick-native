@@ -1,5 +1,6 @@
-// From the plugin entry: a thread the native path cannot serve goes on over
-// the text path, with every turn it has not seen, and survives a failure.
+// From the plugin entry: a thread whose device went away gets the device back
+// within the same request, with every turn it has not seen, and survives an
+// outage that outlasts the request.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -7,8 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AwsQuickNativePlugin } from '../index.mjs'
 import { createSessionStore } from '../lib/oauth.mjs'
-import { createSessionStore as conversations, replyContent } from '../lib/sessions.mjs'
-import { handleChatCompletions } from '../lib/handler.mjs'
+import { createSessionStore as conversations } from '../lib/sessions.mjs'
 import { tool, harness, answerTurns } from './helpers/quick-harness.mjs'
 
 // Every timer below is unref'd or short: keep the loop alive until the end.
@@ -22,7 +22,7 @@ const flat = (t) => String(t).replace(/\s+/g, ' ')
 // The harness supplies the fake network; its own bridge stays unused.
 // A key of its own each time: the plugin keeps one bridge per account.
 let made = 0
-async function plugin() {
+async function plugin(options = {}) {
   const key = `acct-${++made}`
   const net = { status: 200, fail: false, turns: [] }
   const h = harness('unused', undefined, { status: () => net.status })
@@ -49,23 +49,27 @@ async function plugin() {
     usable_until: Math.floor(Date.now() / 1000) + 3600, device_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
   })
   const logs = []
-  const hooks = await AwsQuickNativePlugin({}, { sessionDir: dir, identityKey: key, log: (l) => logs.push(l) })
+  const hooks = await AwsQuickNativePlugin({}, { sessionDir: dir, identityKey: key, log: (l) => logs.push(l), ...options })
   const loaded = await hooks.auth.loader(async () => ({ type: 'api', key, metadata: { mode: 'oauth' } }))
-  const ask = async (messages, extra = {}) => {
-    const res = await loaded.fetch('https://q.example/v1/chat/completions', {
+  const ask = async (messages, extra = {}, fault = null) => {
+    const init = {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-magpie-session': 's-1' },
       body: JSON.stringify({ model: 'smart', stream: false, tools: [tool('Read')], messages, ...extra }),
-    })
+    }
+    if (fault) Object.defineProperty(init, 'signal', { get: fault })
+    const res = await loaded.fetch('https://q.example/v1/chat/completions', init)
     const out = await res.json().catch(() => null)
     return { status: res.status, reply: out?.choices?.[0]?.message }
   }
   const cut = () => { for (const s of h.sockets()) if (s.readyState === 1) s.close() }
+  // The device is gone and none can be registered for a moment.
+  const outage = (ms = 400) => { cut(); net.status = 500; setTimeout(() => { net.status = 200 }, ms) }
   const close = () => { cut(); h.restore(); rmSync(dir, { recursive: true, force: true }) }
-  return { net, ask, cut, close, logs }
+  return { net, ask, cut, outage, close, logs }
 }
 
-test('the text path continues the native thread and gets the turns it missed', { timeout: 60_000 }, async () => {
+test('a thread whose device went away goes on with the turns it missed', { timeout: 60_000 }, async () => {
   const p = await plugin()
   try {
     const one = await p.ask([user('first question')])
@@ -74,7 +78,7 @@ test('the text path continues the native thread and gets the turns it missed', {
     const two = await p.ask(upTo, { tool_choice: 'none' })
     assert.equal(two.status, 200)
     assert.notEqual(p.net.turns.at(-1).thread_id, thread, 'the middle turn ran elsewhere')
-    p.cut(); p.net.status = 500
+    p.outage()
     const from = p.net.turns.length
     const three = await p.ask([...upTo, two.reply, user('last question')])
     assert.equal(three.status, 200, p.logs.slice(-5).join(' | '))
@@ -86,12 +90,12 @@ test('the text path continues the native thread and gets the turns it missed', {
   } finally { p.close() }
 })
 
-test('a plain hand-over sends only the new message on the same thread', { timeout: 60_000 }, async () => {
+test('a device that comes back within the request gets only the new message, on the same thread', { timeout: 60_000 }, async () => {
   const p = await plugin()
   try {
     const one = await p.ask([user('first question')])
     const thread = p.net.turns.at(-1).thread_id
-    p.cut(); p.net.status = 500
+    p.outage()
     const from = p.net.turns.length
     assert.equal((await p.ask([user('first question'), one.reply, user('second question')])).status, 200)
     const sent = p.net.turns.slice(from)
@@ -100,32 +104,16 @@ test('a plain hand-over sends only the new message on the same thread', { timeou
   } finally { p.close() }
 })
 
-test('a hint of another session id is not used', { timeout: 60_000 }, async () => {
-  const p = await plugin()
-  try {
-    const threadId = '11111111-2222-3333-4444-555555555555'
-    const served = async (from) => {
-      await handleChatCompletions({
-        body: { model: 'smart', stream: false, messages: [user('q'), { role: 'assistant', content: 'a' }, user('n')] },
-        outpostMgr: { ensure: async () => ({ direct: true, session: async () => ({ id_token: 't', ws_host: 'ws.example', tenant_url: 'https://t.example' }), outpostId: () => '' }) },
-        sessions: conversations(),
-        options: { identity: `hint-${from}`, sessionKey: 's-1', replayHint: { threadId, hashes: ['a', 'b', 'c', 'd'], scope: 'x', sessionKey: from, sessionKeys: [], replyText: replyContent({ role: 'assistant', content: 'a' }) } },
-      })
-      return p.net.turns.at(-1).thread_id
-    }
-    assert.equal(await served('s-1'), threadId)
-    assert.notEqual(await served('s-2'), threadId)
-  } finally { p.close() }
-})
-
-test('an outage that fails both text attempts leaves the conversation on its thread', { timeout: 60_000 }, async () => {
-  const p = await plugin()
+test('an outage longer than the wait is answered 503 and leaves the conversation on its thread', { timeout: 60_000 }, async () => {
+  const p = await plugin({ deviceWaitMs: 800 })
   try {
     const one = await p.ask([user('first question')])
     const thread = p.net.turns.at(-1).thread_id
     const next = [user('first question'), one.reply, user('second question')]
     p.cut(); p.net.status = 500; p.net.fail = true
-    assert.equal((await p.ask(next)).status, 502)
+    const sent = p.net.turns.length
+    assert.equal((await p.ask(next)).status, 503)
+    assert.equal(p.net.turns.length, sent, 'no turn without its device went to the model')
     p.net.status = 200; p.net.fail = false
     const from = p.net.turns.length
     assert.equal((await p.ask(next)).status, 200)
@@ -133,7 +121,19 @@ test('an outage that fails both text attempts leaves the conversation on its thr
   } finally { p.close() }
 })
 
-test('identical replies do not hide the turn a handed-over thread missed', { timeout: 60_000 }, async () => {
+test('a request the bridge cannot handle is answered 503, not sent without its device', { timeout: 60_000 }, async () => {
+  const p = await plugin()
+  try {
+    const sent = p.net.turns.length
+    // A fault of the plugin's own, on the way into the bridge.
+    const res = await p.ask([user('first question')], {}, () => { throw new Error('a fault of its own') })
+    assert.equal(res.status, 503, p.logs.slice(-3).join(' | '))
+    assert.ok(p.logs.some((l) => l.includes('wrapper fell through')))
+    assert.equal(p.net.turns.length, sent)
+  } finally { p.close() }
+})
+
+test('identical replies do not hide the turn the thread missed', { timeout: 60_000 }, async () => {
   const p = await plugin()
   try {
     p.net.reply = 'Done.'
@@ -141,7 +141,7 @@ test('identical replies do not hide the turn a handed-over thread missed', { tim
     const one = await p.ask([sys('A'), user('first question')])
     const upTo = [user('first question'), one.reply, user('middle question')]
     const two = await p.ask([sys('A'), ...upTo], { tool_choice: 'none' })
-    p.cut(); p.net.status = 500
+    p.outage()
     const from = p.net.turns.length
     assert.equal((await p.ask([sys('B'), ...upTo, two.reply, user('last question')])).status, 200)
     assert.match(flat(p.net.turns.slice(from).map((m) => m.text).join(' ')), /middle question.*last question/)
@@ -163,13 +163,8 @@ test('a turn answered by another model on the same thread is not sent again', { 
   } finally { p.close() }
 })
 
-test('a placeholder the client put in an empty reply does not break the hand-over', { timeout: 60_000 }, async () => {
-  const handed = []
-  let status = 200
-  const h = harness('account-none', conversations(), {
-    status: () => status,
-    textPath: async ({ body }) => { handed.push(body.messages); return new Response('{}') },
-  })
+test('a placeholder the client put in an empty reply does not reach the model', { timeout: 60_000 }, async () => {
+  const h = harness('account-none', conversations())
   try {
     const req = h.bridge.handle({ model: 'smart', stream: false, tools: [tool('Read')], messages: [user('begin')] }, { sessionKey: 's-none' })
     const { ws, tid } = await answerTurns(h, { untilText: 'begin' })
@@ -177,13 +172,15 @@ test('a placeholder the client put in an empty reply does not break the hand-ove
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const reply = (await (await req).json()).choices[0].message
     await h.bridge.close()
-    status = 500
     const call = { id: 'c1', type: 'function', function: { name: 'Read', arguments: '{}' } }
-    await h.bridge.handle({
+    const again = h.bridge.handle({
       model: 'smart', stream: false, tools: [tool('Read')],
       messages: [user('begin'), reply, user('go'), { role: 'assistant', content: 'None', tool_calls: [call] }, { role: 'tool', tool_call_id: 'c1', content: 'x' }, user('go on')],
     }, { sessionKey: 's-none' })
-    assert.equal(handed.length, 1)
-    assert.equal(handed[0].some((m) => m.content === 'None'), false)
+    const next = await answerTurns(h, { untilText: 'go on' })
+    next.ws.emit({ type: 'text_delta', thread_id: next.tid, payload: { delta: 'done' } })
+    next.ws.emit({ type: 'message_complete', thread_id: next.tid, payload: {} })
+    assert.equal((await again).status, 200)
+    assert.doesNotMatch(next.text, /\bNone\b/)
   } finally { await h.bridge.close().catch(() => {}); h.restore() }
 })

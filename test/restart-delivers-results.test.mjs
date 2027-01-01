@@ -247,7 +247,7 @@ test('outputs full of quotes, tabs and newlines fit the frame together with long
 test('the note does not claim that a call ran', () => {
   const text = reboundText([{ text: 'The user declined this call.', call: { name: 'Bash', args: '{}' } }])
   assert.doesNotMatch(text, /did run|real result/)
-  assert.match(text, /has answered it/)
+  assert.match(text, /The client has answered/)
 })
 
 const cancelled = (type, delta, check) => scene(async (s) => {
@@ -460,9 +460,9 @@ for (const [how, opts] of [['after a reconnection', {}], ['after a late answer',
   })
 }
 
-test('the message after a reconnection says what the errors shown for those calls were about', () => {
+test('the message after a reconnection does not speak of one, and says that its result counts', () => {
   const text = reboundText([{ text: 'out', call: { name: 'shell', args: '{}' } }])
-  assert.match(text, /connection to this session's device was replaced/)
-  assert.match(text, /error|offline/i)
-  assert.match(text, /The client has answered it/)
+  assert.doesNotMatch(text, /connection|device|replaced|reconnect|offline|error/i)
+  assert.match(text, /The client has answered/)
+  assert.match(text, /in place of anything shown for that call before/)
 })

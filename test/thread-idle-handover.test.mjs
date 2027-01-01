@@ -75,7 +75,7 @@ const MINUTE = 60 * 1000
 // One host: a bridge on `store`, whose clock the test can move forward.
 const backend = { direct: true, outpostId: async () => '', session: async () => ({ tenant_url: 'https://tenant.example', id_token: 'test-token', ws_host: 'ws.example', actor_arn: '' }) }
 
-function host(store, clock, { textPath } = {}) {
+function host(store, clock, { textPath, deviceWaitMs } = {}) {
   const logs = []
   const bridge = createNativeBridge({
     backend,
@@ -84,6 +84,7 @@ function host(store, clock, { textPath } = {}) {
     now: () => clock.frozen ?? (Date.now() + clock.ahead),
     log: (l) => logs.push(l),
     ...(textPath ? { textPath } : {}),
+    ...(deviceWaitMs ? { deviceWaitMs } : {}),
   })
   return { bridge, logs }
 }
@@ -387,12 +388,11 @@ test('a record without the time of its last turn is judged by when its row was l
   }
 })
 
-// The new thread cannot be set up (the account's connection limit, a device
-// registration that is refused). The bridge then hands the conversation to the
-// text path, and used to name the thread it had just declined to continue:
-// the text path continued it with the new message only, on a thread that held
-// nothing.
-test('a thread left alone for hours is not handed to the text path either, which starts a new thread itself', { timeout: 40_000 }, async () => {
+// The new thread gets no device within the wait. The request is answered with
+// an error the client retries, and nothing is sent without a device. A request
+// that needs none and comes to the text path itself does not continue the old
+// thread there either.
+test('a thread left alone for hours is not continued on the text path either, which starts a new thread itself', { timeout: 40_000 }, async () => {
   const keepAlive = setInterval(() => {}, 1000)
   let refuse = false
   const restore = world(() => refuse)
@@ -408,13 +408,13 @@ test('a thread left alone for hours is not handed to the text path either, which
 
     const store = createSessionStore({ file })
     const handed = []
-    after = host(store, clock, { textPath: async (args) => { handed.push(args.options?.replayHint?.threadId ?? 'no thread'); return null } })
+    after = host(store, clock, { deviceWaitMs: 600, textPath: async (args) => { handed.push(args); return null } })
     refuse = true
     const declined = await after.bridge.handle(followUp(reply), options)
-    assert.deepEqual(handed, [], 'the bridge did not hand the old thread over')
-    assert.equal(declined, null, 'it left the request to the caller')
+    assert.equal(handed.length, 0, 'the request was not sent without its device')
+    assert.equal(declined?.status, 503, 'the client is asked to try again')
 
-    // What the caller does next: the text path, with the same store.
+    // The text path, with the same store.
     refuse = false
     const from = FakeSocket.open.length
     const logs = []
@@ -461,34 +461,6 @@ test('a thread left alone for hours is not continued even while its device is st
     assert.match(next.asked, /harbour ledger/, 'what the user said before reached the new thread')
     assert.ok(h.logs.some((l) => /not resuming/.test(l) && /idle/.test(l) && l.includes(tid.slice(0, 8))), 'the log says why')
   } finally {
-    await h.bridge.close().catch(() => {})
-    restore()
-  }
-})
-
-// A thread the bridge cannot continue itself is handed to the text path. The
-// hand-over says when the thread's last turn ended, so the text path can apply
-// the same limit.
-test('a thread handed to the text path takes the time of its last turn along', { timeout: 40_000 }, async () => {
-  const keepAlive = setInterval(() => {}, 1000)
-  let refuse = false
-  const restore = world(() => refuse)
-  const clock = { ahead: 0 }
-  const hints = []
-  const h = host(createSessionStore(), clock, { textPath: async (args) => { hints.push(args.options?.replayHint); return null } })
-  try {
-    const { tid, reply } = await firstTurn(h)
-    const ended = Date.now()
-    await h.bridge.close()
-    clock.ahead = 20 * MINUTE
-    refuse = true
-    await h.bridge.handle(followUp(reply), options)
-    assert.equal(hints.length, 1, 'the thread was handed over')
-    assert.equal(hints[0]?.threadId, tid)
-    assert.ok(Number.isFinite(hints[0].turnAt), 'with the time of its last turn')
-    assert.ok(Math.abs(hints[0].turnAt - ended) < 5000, `which is when the first turn ended: ${hints[0].turnAt - ended} ms off`)
-  } finally {
-    clearInterval(keepAlive)
     await h.bridge.close().catch(() => {})
     restore()
   }

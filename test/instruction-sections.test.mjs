@@ -24,7 +24,7 @@ import { harness, answerTurns, until, tool } from './helpers/quick-harness.mjs'
 import { clientContextBlock } from '../lib/native.mjs'
 
 const TID = '11111111-2222-3333-4444-555555555555'
-const ROUTING = '\n\n# QuickWay tool routing\nThis request\'s client executes its own tools on device d-1 (QuickWay ABCDEF), which is connected and working.\n'
+const ROUTING = '\n\n# QuickWay tool routing\nThis request\'s client executes its own tools on the device QuickWay ABCDEF, which is connected and working.\n'
 
 // Prose whose every line is different, so a test can tell which lines arrived.
 const prose = (label, bytes) => {

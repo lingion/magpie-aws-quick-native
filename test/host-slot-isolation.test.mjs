@@ -247,7 +247,7 @@ test('a device id stays held until its unregister settles, so the session gets a
   }
 })
 
-test('a device registration that throws leaves its id free for the retry', { timeout: 30_000 }, async () => {
+test('a device registration that throws is tried again with the same id within the request', { timeout: 30_000 }, async () => {
   const slotDir = mkdtempSync(path.join(tmpdir(), 'awsq-slot-release-'))
   let failNext = true
   const puts = []
@@ -268,8 +268,6 @@ test('a device registration that throws leaves its id free for the retry', { tim
     bridgeOpts: { slotDir, fetchImpl },
   })
   try {
-    const failed = await h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
-    assert.equal(failed, null, 'a failed setup falls back instead of opening a device')
     const pending = h.bridge.handle(request('read the file', [tool('Read')]), { sessionKey: 'sess-abcdef' })
     await h.serve(0)
     await pending

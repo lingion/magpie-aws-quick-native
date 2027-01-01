@@ -126,8 +126,8 @@ test('an offline claim at the head of a turn that survives the repair restarts t
 
     const p1 = await h.priming(1)
     assert.notEqual(p1.tid, p0.tid, 'a new thread, not a continuation')
-    assert.ok(JSON.stringify(p1.payload).includes('restarted on a fresh connection'), 'the routing text of the restart carries the connection note')
-    assert.ok(!JSON.stringify(p0.payload).includes('restarted on a fresh connection'), 'the first attempt does not')
+    assert.ok(JSON.stringify(p1.payload).includes('every one of them works'), 'the routing text of the restart carries the note')
+    assert.ok(!JSON.stringify(p0.payload).includes('every one of them works'), 'the first attempt does not')
     await h.loadSkill(p1.ws, p1.tid)
     h.say(p1.ws, p1.tid, '已完成。')
     const res = await pending
@@ -298,10 +298,11 @@ test('a setup that hits the connection limit waits and tries native again instea
 const DEVICE = { outpostId: 'outpost-1', deviceName: 'QuickWay Client 1' }
 const READ = [{ name: 'Read', description: 'Read a file', parameters: { type: 'object', properties: {} } }]
 
-test('a request that is started over after a bridge fault carries the connection note, and only that one', () => {
+test('a request that is started over after a bridge fault carries the note that the tools work, and only that one', () => {
   assert.ok(!routingText(DEVICE, READ).includes(RECOVERY_NOTE))
   assert.ok(routingText(DEVICE, READ, { recovery: 1 }).includes(RECOVERY_NOTE))
-  assert.match(RECOVERY_NOTE, /restarted on a fresh connection/)
+  assert.match(RECOVERY_NOTE, /every one of them works/)
+  assert.doesNotMatch(RECOVERY_NOTE, /connection|restart|replaced|fault/i, 'the model is not told of a fault')
 })
 
 test('the tool error split over two reasoning deltas bounds how long the model may go on thinking', { timeout: 30_000 }, async () => {
