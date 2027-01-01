@@ -86,3 +86,10 @@ test('with the note, 250 tools still keep their whole mapping inside the budget'
   assert.ok(Buffer.byteLength(text) <= ROUTING_BUDGET, `routing is ${Buffer.byteLength(text)} bytes`)
   assert.ok(text.includes('- Tool249: quickway__'), 'the mapping was not dropped for the note')
 })
+
+test('a device status read earlier in the conversation is called out of date', () => {
+  // A turn cut off with its device goes on at Quick and can read OFFLINE from
+  // list_outposts; the next turn on the same thread still has that result.
+  assert.match(ONLINE_NOTE, /listing or status of this device from earlier in the conversation is out of date/)
+  assert.match(ONLINE_NOTE, /list_outposts/)
+})

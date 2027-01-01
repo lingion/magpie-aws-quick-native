@@ -123,6 +123,25 @@ test('the output goes on the same thread as a message, after a stop, and its ans
   assert.equal(body.choices[0].message.content, 'it printed output-0')
 }))
 
+// Live 2027-01-02: while the device was away the old turn read OFFLINE from
+// Quick's own listing. After the reconnect the model kept to it, wrote the
+// report to Quick's cloud workspace and ended the task.
+test('an answer that keeps to the OFFLINE of the time without a device never reaches the client', { timeout: 20_000 }, scene(async (s) => {
+  const { reply, tid, next, socket } = await s.callThenRestart()
+  const pending = s.request(next, [...start, reply, ...results(reply)])
+  const ws = await socket()
+  await until(() => ws.of('user_message')[0], 'the delivery')
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: '电脑还显示 OFFLINE，所以我没法核对结果。我先把表格放到云端工作区。\n' } })
+  const repair = await until(() => ws.of('user_message')[1], 'the repair')
+  assert.equal(repair.payload.thread_id, tid, 'the same conversation goes on')
+  assert.match(repair.payload.text, /load_skill/)
+  assert.doesNotMatch(repair.payload.text, /offline|reconnect/i)
+  ws.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'the report is written' } })
+  ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
+  const body = await (await pending).json()
+  assert.equal(body.choices[0].message.content, 'the report is written')
+}))
+
 test('several results and the new question travel in one message, question last', { timeout: 20_000 }, scene(async (s) => {
   const { reply, next, socket } = await s.callThenRestart(2)
   const n = reply.tool_calls.length
