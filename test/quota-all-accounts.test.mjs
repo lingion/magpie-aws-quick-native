@@ -46,6 +46,8 @@ async function world(names, spent, { probe, refused = [] } = {}) {
     if (/\/token$/.test(String(url))) return new Response(REFUSED_SIGN_IN, { status: 403 })
     if (!String(url).includes('/qbs-event')) return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     const name = String(new Headers(init.headers).get('authorization')).replace('Bearer jwt-', '')
+    // The usage query alone; a device registration goes through.
+    if (JSON.parse(init.body).eventType !== 'invokeAgent') return new Response('{}', { status: 200 })
     probes.push(name)
     return probe ? probe(name) : usageReply(spent(name))
   }

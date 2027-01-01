@@ -110,7 +110,7 @@ async function answerTurns(s, { untilText, maxTurns = 12 } = {}) {
 
 // Several accounts in one process, as the host runs them: every bridge has its
 // own store instance on the one shared file, and finds the others by account.
-function installation(accounts, { sessionBinding = 'quota', textPath = {}, now } = {}) {
+function installation(accounts, { sessionBinding = 'quota', textPath = {}, now, deviceWaitMs } = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'aqz-wrong-')), 'threads.json')
   const real = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket }
   const all = []
@@ -133,6 +133,7 @@ function installation(accounts, { sessionBinding = 'quota', textPath = {}, now }
       peer: (account) => peers.get(account),
       log: (l) => { logs.push(l) },
       ...(now ? { now } : {}),
+      ...(deviceWaitMs ? { deviceWaitMs } : {}),
     })
     peers.set(accountFingerprint(name), bridge)
     out[name] = { bridge, logs, sockets: () => all.filter((s) => s.url.includes(`${name}.example`)), fail: (e) => { down = e } }
@@ -320,17 +321,16 @@ test('a conversation that moved again meanwhile is never passed round in a circl
   } finally { await w.end() }
 })
 
-test('a holder whose setup fails answers through its own text path, not the asked account’s', { timeout: 60_000 }, async () => {
+test('a holder whose device does not come answers 503; the asked account does not start over', { timeout: 60_000 }, async () => {
   const seen = []
-  const w = installation(['account-a', 'account-b'], { textPath: { 'account-a': async (args) => { seen.push(args); return new Response('{"ok":1}', { status: 200 }) } } })
+  const w = installation(['account-a', 'account-b'], { deviceWaitMs: 800, textPath: { 'account-a': async (args) => { seen.push(args); return new Response('{"ok":1}', { status: 200 }) } } })
   try {
     const one = await firstTurn(w['account-a'], 's#agent1', 'audit the parser', 'parser read')
     await w['account-a'].bridge.close()
     w['account-a'].fail(new Error('network down'))
     const res = await w['account-b'].bridge.handle(ask(one.history('go on')), { sessionKey: 's#agent1' })
-    assert.equal(res?.status, 200)
-    assert.equal(seen.length, 1)
-    assert.equal(seen[0].sessionKey, 's#agent1')
+    assert.equal(res?.status, 503)
+    assert.equal(seen.length, 0, 'the turn did not run without its device')
     assert.equal(w['account-b'].sockets().length, 0)
   } finally { await w.end() }
 })
@@ -429,36 +429,6 @@ for (const sessionBinding of ['quota', 'never']) {
     } finally { await w.end() }
   })
 }
-
-test('a holder that recovers through its text path is asked again at once', { timeout: 60_000 }, async () => {
-  let answer = 502
-  let asked = 0
-  let store
-  const w = installation(['account-a', 'account-b'], {
-    now: () => 1_800_000_000_000,
-    textPath: { 'account-a': async ({ options }) => {
-      asked++
-      // The text handler goes on in the thread it was handed.
-      if (answer === 200) for (const [k, e] of options.replayHint.records) store.set(k, e)
-      if (answer === 200) store.flush()
-      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'by text' } }] }), { status: answer })
-    } },
-  })
-  store = w.store
-  try {
-    const one = await firstTurn(w['account-a'], 's', 'audit the parser', 'parser read')
-    await w['account-a'].bridge.close()
-    w['account-a'].fail(new Error('device setup broke'))
-    const send = (n) => w[n].bridge.handle(ask(one.history('go on')), { sessionKey: 's' })
-    assert.equal((await send('account-b')).status, 502)
-    assert.equal((await send('account-b')).status, 429)
-    answer = 200
-    assert.equal((await send('account-a')).status, 200)
-    const before = asked
-    assert.equal((await send('account-b')).status, 200)
-    assert.equal(asked, before + 1)
-  } finally { await w.end() }
-})
 
 test('when the accounts here cannot be read, the conversation stays where it is', { timeout: 60_000 }, async () => {
   const w = installation(['account-b'])

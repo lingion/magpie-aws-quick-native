@@ -1,5 +1,5 @@
-// What one request leaves behind must be its own: the thread it hands to the
-// text path, the session keys it took, and the reason it writes on a record.
+// What one request leaves behind must be its own: the thread it was on, the
+// session keys it took, and the reason it writes on a record.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -9,6 +9,11 @@ import { join } from 'node:path'
 import { createSessionStore, sessionRecord, sessionKeyScope } from '../lib/sessions.mjs'
 import { failureIsAccounts } from '../lib/native.mjs'
 import { harness, answerTurns, until, tool } from './helpers/quick-harness.mjs'
+
+// The bridge's own waits are unref'd: keep the loop alive until the end.
+let alive
+test.before(() => { alive = setInterval(() => {}, 1000) })
+test.after(() => clearInterval(alive))
 
 const tools = [tool('Read')]
 const shared = (sid) => `sess:${sessionKeyScope()}:${sid}`
@@ -40,25 +45,29 @@ test('an older match beside an unplaced record of another account is held, not a
   } finally { await h.bridge.close().catch(() => {}); h.restore() }
 })
 
-test('two setups failing together each hand over their own thread', { timeout: 60_000 }, async () => {
+test('two setups failing together each keep their own thread', { timeout: 60_000 }, async () => {
   const store = createSessionStore()
   let status = 200
   const handed = []
   const h = harness('account-a', store, {
     status: () => status,
-    textPath: async ({ sessionKey, options }) => { handed.push([sessionKey, options.replayHint?.threadId]); return new Response('{}') },
+    deviceWaitMs: 800,
+    textPath: async ({ sessionKey }) => { handed.push(sessionKey); return new Response('{}') },
   })
   try {
     const one = await firstTurn(h, 's-1', 'alpha question')
     const two = await firstTurn(h, 's-2', 'beta question')
     await h.bridge.close()
     status = 500
-    await Promise.all([
+    const got = await Promise.all([
       h.bridge.handle(body(user('alpha question'), one.reply, user('alpha next')), { sessionKey: 's-1' }),
       h.bridge.handle(body(user('beta question'), two.reply, user('beta next')), { sessionKey: 's-2' }),
       h.bridge.handle(body(user('a new conversation')), { sessionKey: 's-3' }),
     ])
-    assert.deepEqual(handed.sort(), [['s-1', one.tid], ['s-2', two.tid]])
+    assert.deepEqual(got.map((r) => r?.status), [503, 503, 503], h.logs.slice(-4).join(' | '))
+    assert.deepEqual(handed, [], 'none of them was sent without its device')
+    assert.equal(store.peek(shared('s-1'))?.threadId, one.tid)
+    assert.equal(store.peek(shared('s-2'))?.threadId, two.tid)
   } finally { await h.bridge.close().catch(() => {}); h.restore() }
 })
 
@@ -174,24 +183,6 @@ test('another session running out of allowance lets every conversation of the ac
         assert.equal((await req).status, 200)
       } finally { await b.bridge.close().catch(() => {}); b.restore() }
     } finally { await a.bridge.close().catch(() => {}); a.restore() }
-  }
-})
-
-test('a hand-over that fails gives the records back, one the text path released does not', { timeout: 60_000 }, async () => {
-  for (const [name, textPath, kept] of [
-    ['throws', async () => { throw new Error('no') }, true],
-    ['answers 502', async () => new Response('{}', { status: 502 }), true],
-    ['released', async ({ options }) => { options.replayHint.released = true; return new Response('{}', { status: 502 }) }, false],
-  ]) {
-    const store = createSessionStore(); let status = 200
-    const h = harness('account-a', store, { status: () => status, textPath })
-    try {
-      const { reply, tid } = await firstTurn(h, 's-1', 'alpha')
-      await h.bridge.close()
-      status = 500
-      await h.bridge.handle(next('alpha', reply, 'two'), { sessionKey: 's-1' }).catch(() => {})
-      assert.equal(store.peek(shared('s-1'))?.threadId, kept ? tid : undefined, name)
-    } finally { await h.bridge.close().catch(() => {}); h.restore() }
   }
 })
 

@@ -177,7 +177,8 @@ for (const [how, lose] of [
   ['a gateway answers 504', () => ({ status: 504 })],
 ]) {
   test(`a registration applied upstream when ${how} is unregistered again`, async () => {
-    const h = harness()
+    // No registration is ever confirmed here: the request gives up early.
+    const h = harness({ deviceWaitMs: 1000 })
     const account = new Set()
     h.net.answer = async (e) => {
       if (e.eventType === 'putOutpost') { account.add(e.eventBody.putOutpost.outpostId); return lose() }
@@ -336,18 +337,20 @@ test('the compaction notice is logged once per conversation, not on every reques
 })
 
 test('after a registration and its removal both failed, the next setup does not wait for the old id', async () => {
-  const h = harness()
+  const h = harness({ deviceWaitMs: 300 })
   try {
     h.net.answer = async () => ({ status: 500 })
     await h.bridge.handle(body([user('hi')]), { sessionKey: 'outage' })
     await until(() => h.logs.some((l) => l.includes('unregister failed')), 'the removal to fail')
     h.net.answer = async () => ({ status: 200 })
     const from = Date.now()
+    const tried = h.of('putOutpost')
     const pending = h.bridge.handle(body([user('hi')]), { sessionKey: 'outage' })
-    await until(() => h.of('putOutpost').length === 2, 'the second registration')
+    await until(() => h.of('putOutpost').length > tried.length, 'the next registration')
     assert.ok(Date.now() - from < 2_000, 'no wait for a device that was never used')
-    const [a, b] = h.of('putOutpost')
-    assert.notEqual(a.outpostId, b.outpostId)
+    const next = h.of('putOutpost').at(-1)
+    assert.ok(tried.every((o) => o.outpostId !== next.outpostId))
+    assert.ok(tried.every((o) => o.name === next.name), 'under the one name of the conversation')
     const ws = await h.socket(0)
     await h.primeOk(ws)
     h.answer(ws, 'ok')

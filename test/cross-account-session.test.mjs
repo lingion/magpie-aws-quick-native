@@ -20,6 +20,11 @@ import { join } from 'node:path'
 import { createNativeBridge } from '../lib/native.mjs'
 import { createSessionStore, sessionKeyScope } from '../lib/sessions.mjs'
 
+// The bridge's own waits are unref'd: keep the loop alive until the end.
+let alive
+test.before(() => { alive = setInterval(() => {}, 1000) })
+test.after(() => clearInterval(alive))
+
 const tick = () => new Promise((r) => { const t = setTimeout(r, 1); t.ref?.() })
 async function until(fn, what, ms = 20_000) {
   const end = Date.now() + ms
@@ -388,6 +393,7 @@ test('a carry that fails before it wrote any history puts both session keys back
     // The record names no failure, so the default binding would refuse the
     // request instead of carrying it, and nothing would be taken at all.
     sessionBinding: 'any',
+    deviceWaitMs: 1500,
     log: (l) => b.logs.push(l),
   })
   b.logs = []

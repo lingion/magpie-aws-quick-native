@@ -1,17 +1,18 @@
-// A replay the bridge could not avoid hands its thread to the text path.
+// A conversation whose device cannot be opened at once.
 //
-// The bridge replays only when the conversation's thread cannot be reached
-// (its device is mid turn or gone, rebinding failed, the session had to
-// restart). The replay is a full transcript, and a replayed transcript is what
-// the model calls a pasted record. The thread itself is not gone: Quick keeps
-// it server-side, and the text path can send a delta on it. So a replay whose
-// native setup then fails passes the thread to the text path, which continues
-// it instead of rendering the history a second time.
+// The thread itself is not gone: Quick keeps it server-side. The request waits
+// for its device, and goes on in the same thread with the new message only. A
+// replayed transcript is what the model calls a pasted record, and a turn
+// without the device is one the model cannot do its work in: neither happens.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeBridge } from '../lib/native.mjs'
-import { handleChatCompletions } from '../lib/handler.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
+
+// The bridge's own waits are unref'd: keep the loop alive until the end.
+let alive
+test.before(() => { alive = setInterval(() => {}, 1000) })
+test.after(() => clearInterval(alive))
 
 // A plain timer: the bridge's own waits unref, and an unref'd poll would let
 // the loop drain while a test is still waiting on it.
@@ -67,9 +68,10 @@ const tool = (name) => ({ type: 'function', function: { name, description: `${na
 const TOOLS = [tool('Read')]
 const SYSTEM = { role: 'system', content: 'You are a test client.' }
 
-function harness({ failNextPut = () => false } = {}) {
+function harness({ failNextPut = () => false, deviceWaitMs } = {}) {
   FakeSocket.open = []
   const qbsCalls = []
+  const textPathCalls = []
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
   globalThis.fetch = async (url, init) => {
@@ -87,12 +89,8 @@ function harness({ failNextPut = () => false } = {}) {
     sessions,
     identity: 'test',
     log: (l) => logs.push(l),
-    textPath: (args) => handleChatCompletions({
-      ...args,
-      outpostMgr: { ensure: async () => backend },
-      sessions,
-      options: { ...args.options, identity: 'test' },
-    }),
+    ...(deviceWaitMs ? { deviceWaitMs } : {}),
+    textPath: async (args) => { textPathCalls.push(args); return null },
   })
   const restore = () => { globalThis.fetch = realFetch; globalThis.WebSocket = realSocket }
   const qbs = (type) => qbsCalls.filter((c) => c.eventType === type)
@@ -108,7 +106,7 @@ function harness({ failNextPut = () => false } = {}) {
     ws.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     return tid
   }
-  return { bridge, logs, sessions, backend, serveText, restore, qbs }
+  return { bridge, logs, sessions, backend, serveText, restore, qbs, textPathCalls }
 }
 
 const ask = (extra) => ({
@@ -116,7 +114,7 @@ const ask = (extra) => ({
   messages: [SYSTEM, { role: 'user', content: 'read the file' }, extra.reply, { role: 'user', content: 'and now the second question' }],
 })
 
-test('a replay whose device cannot be opened continues the old thread on the text path', { timeout: 40_000 }, async () => {
+test('a conversation whose device cannot be opened at first goes on in its thread once it can', { timeout: 40_000 }, async () => {
   // The waits below poll with setTimeout, which unrefs: keep the loop alive.
   const keepAlive = setInterval(() => {}, 1000)
   let fail = false
@@ -127,35 +125,34 @@ test('a replay whose device cannot be opened continues the old thread on the tex
     const reply = (await (await first).json()).choices[0].message
 
     // The device of this thread is gone (host restart, eviction, an idle
-    // close), and the rebind fails (the account's connection limit, a socket
-    // that never opened): the request is replayed on a fresh thread, which is
-    // the one outcome to avoid.
+    // close), and the first registrations of it fail.
     const ws0 = FakeSocket.open[0]
     ws0.drop()
     await h.bridge.close()
     fail = true
     const pending = h.bridge.handle(ask({ reply }), { sessionKey: 'sess-1' })
-    // The text path opens its own socket and sends the turn; the response is
-    // committed only once that turn produces its first item.
-    const ws1 = await until(() => FakeSocket.open[1], 'the text-path socket')
-    const turns = await until(() => {
-      const t = ws1.userMessages()
-      return t.length >= 1 ? t : null
-    }, 'the text-path turn')
-    assert.equal(turns[0].thread_id, tid, 'the text path continued the original thread')
-    const text = turns[0].text
-    assert.ok(!/^user: read the file/m.test(text), 'the history was not rendered again')
-    assert.ok(!text.includes('assistant: the file says 120'), 'the old reply was not rendered again')
-    assert.ok(text.includes('and now the second question'), 'the new question rides the turn')
-    assert.ok(h.logs.some((l) => l.includes('handing thread')), 'the hand-off is logged')
-
-    // The text path answers; the store now holds the thread under the keys the
-    // next request will match.
+    await until(() => h.qbs('putOutpost').length >= 3, 'a second try of the registration')
+    assert.equal(FakeSocket.open.length, 1, 'nothing was sent in the meantime')
+    fail = false
+    const ws1 = await until(() => FakeSocket.open[1], 'the socket of the device')
+    const answered = new Set()
+    const turn = await until(() => {
+      for (const m of ws1.userMessages()) {
+        if (answered.has(m)) continue
+        answered.add(m)
+        if (m.text.includes('and now the second question')) return m
+        ws1.emit({ type: 'text_delta', thread_id: m.thread_id, payload: { delta: 'ok' } })
+        ws1.emit({ type: 'message_complete', thread_id: m.thread_id, payload: {} })
+      }
+    }, 'the request turn')
+    assert.equal(turn.thread_id, tid, 'the original thread was continued')
+    assert.ok(!turn.text.includes('read the file'), 'the history was not rendered again')
+    assert.ok(!turn.text.includes('the file says 120'), 'the old reply was not rendered again')
     ws1.emit({ type: 'text_delta', thread_id: tid, payload: { delta: 'it says 120' } })
     ws1.emit({ type: 'message_complete', thread_id: tid, payload: {} })
     const res = await pending
-    assert.ok(res, 'the request was served: ' + h.logs.join(' | '))
-    assert.equal(res.status, 200)
+    assert.equal(res?.status, 200, h.logs.join(' | '))
+    assert.equal(h.textPathCalls.length, 0, 'no turn ran without the device')
   } finally {
     clearInterval(keepAlive)
     await h.bridge.close().catch(() => {})
@@ -163,14 +160,12 @@ test('a replay whose device cannot be opened continues the old thread on the tex
   }
 })
 
-test('a replay with nothing to continue keeps the native path', { timeout: 40_000 }, async () => {
-  // No earlier thread for this conversation: the transcript is the only thing
-  // there is, so the native path sends it and the text path is not involved.
-  const h = harness({ failNextPut: () => true })
+test('a new conversation that gets no device within the wait is answered 503', { timeout: 40_000 }, async () => {
+  const h = harness({ failNextPut: () => true, deviceWaitMs: 800 })
   try {
     const res = await h.bridge.handle({ model: 'smart', stream: false, tools: TOOLS, messages: [SYSTEM, { role: 'user', content: 'a new question' }] })
-    assert.equal(res, null, 'the bridge declines a fresh conversation it cannot set up')
-    assert.ok(!h.logs.some((l) => l.includes('handing thread')), 'no thread was handed over')
+    assert.equal(res?.status, 503)
+    assert.equal(h.textPathCalls.length, 0, 'it was not sent without its device')
   } finally {
     await h.bridge.close().catch(() => {})
     h.restore()
