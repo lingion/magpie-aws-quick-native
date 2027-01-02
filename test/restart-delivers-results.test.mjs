@@ -485,3 +485,26 @@ test('the message after a reconnection does not speak of one, and says that its 
   assert.match(text, /The client has answered/)
   assert.match(text, /in place of anything shown for that call before/)
 })
+
+// Live 2027-01-02 20:33: the host was replaced while a patch was being applied.
+// Quick told the model that the call had failed, and the model ended a turn
+// nobody was listening to: the write failed, the device is offline. It read
+// that turn again after the restart and put "the device was offline several
+// times" into its final report, although every call had gone through.
+test('what the model wrote on the thread before its results were in is said not to count', () => {
+  for (const [n, opts] of [[1, {}], [3, {}], [1, { extra: 'and now the other one' }], [1, { tickets: ['T-1'] }]]) {
+    const text = reboundText(Array.from({ length: n }, (_, i) => ({ text: `out-${i}`, call: { name: 'shell', args: '{}' } })), opts)
+    assert.match(text, /written without (?:these results|this result)/)
+    assert.match(text, /failed or that a tool could not be reached/)
+    assert.match(text, /does not hold/)
+    assert.match(text, /final report/)
+    assert.doesNotMatch(text, /device|offline|connection|do not mention/i)
+    assert.ok(text.indexOf('does not hold') > text.lastIndexOf('[End of result]'), 'said after the results it refers to')
+  }
+})
+
+test('a host that closes stops the turn that waits for a tool before its device goes', { timeout: 20_000 }, scene(async (s) => {
+  const { tid } = await s.callThenRestart()
+  const stops = open[0].of('stop_generation')
+  assert.deepEqual(stops.map((f) => f.payload.thread_id), [tid])
+}))

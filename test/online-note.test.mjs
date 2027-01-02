@@ -93,3 +93,9 @@ test('a device status read earlier in the conversation is called out of date', (
   assert.match(ONLINE_NOTE, /listing or status of this device from earlier in the conversation is out of date/)
   assert.match(ONLINE_NOTE, /list_outposts/)
 })
+
+// Live 2027-01-02: every call of the task had returned, and the final report
+// still said that the device had been offline several times.
+test('the note covers what is said about the work afterwards', () => {
+  assert.match(ONLINE_NOTE, /the CLI or the tools are offline, or were during the work/)
+})

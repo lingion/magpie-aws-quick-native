@@ -255,6 +255,23 @@ test('新宿主 announce 之后，旧宿主在下一轮检查时关掉等工具�
   await next.bridge.close()
 })
 
+test('旧宿主放开等工具结果的设备之前，先让那条线程停下，空闲的设备不发停止', { timeout: 30_000 }, async () => {
+  const slotDir = newDir()
+  const pollMs = 30
+  const old = make({ slotDir, roster: counted(slotDir, 5111, 1000, 1_000), pollMs })
+  const w = await waitingOnResult(old, SID(1))
+  const next = make({ slotDir, roster: counted(slotDir, 5112, 1000, 2_000), pollMs })
+  next.roster.announce()
+  await until(() => w.ws.readyState === 3, 'the old host to close its socket')
+  // Without the stop Quick tells the model that its call failed, and the model
+  // writes a turn about a device that is gone, which it reads again later.
+  const stops = w.ws.frames.filter((f) => f.type === 'stop_generation')
+  assert.equal(stops.length, 1, 'one stop, sent while the socket was still open')
+  assert.ok(stops[0].payload.thread_id, 'the stop names the thread')
+  await old.bridge.close()
+  await next.bridge.close()
+})
+
 test('旧宿主上回合以文字回复结束的空闲设备，新宿主出现后同样立刻放开', { timeout: 30_000 }, async () => {
   const slotDir = newDir()
   const pollMs = 30
