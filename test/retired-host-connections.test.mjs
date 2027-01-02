@@ -255,7 +255,7 @@ test('新宿主 announce 之后，旧宿主在下一轮检查时关掉等工具�
   await next.bridge.close()
 })
 
-test('旧宿主放开等工具结果的设备之前，先让那条线程停下，空闲的设备不发停止', { timeout: 30_000 }, async () => {
+test('旧宿主放开等工具结果的设备之前，先让那条线程停下', { timeout: 30_000 }, async () => {
   const slotDir = newDir()
   const pollMs = 30
   const old = make({ slotDir, roster: counted(slotDir, 5111, 1000, 1_000), pollMs })
@@ -270,6 +270,22 @@ test('旧宿主放开等工具结果的设备之前，先让那条线程停下�
   assert.ok(stops[0].payload.thread_id, 'the stop names the thread')
   await old.bridge.close()
   await next.bridge.close()
+})
+
+// Magpie often ends a host without the takeover above: the process just exits.
+test('宿主进程退出时，等工具结果的线程先收到停止；已关闭的桥不再处理', { timeout: 30_000 }, async () => {
+  const slotDir = newDir()
+  const host = make({ slotDir, roster: counted(slotDir, 5121, 1000, 1_000), pollMs: 30 })
+  const w = await waitingOnResult(host, SID(1))
+  const stops = () => w.ws.frames.filter((f) => f.type === 'stop_generation').length
+  const atExit = process.listeners('exit').filter((f) => f.name === 'stopWaitingAtExit')
+  assert.equal(atExit.length, 1, 'one listener for all bridges of the process')
+  atExit[0]()
+  assert.equal(stops(), 1)
+  await host.bridge.close()
+  const after = stops()
+  atExit[0]()
+  assert.equal(stops(), after)
 })
 
 test('旧宿主上回合以文字回复结束的空闲设备，新宿主出现后同样立刻放开', { timeout: 30_000 }, async () => {
